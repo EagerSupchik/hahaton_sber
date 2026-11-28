@@ -1,11 +1,10 @@
-async function request(path, body) {
+async function request(path, body, studyKey) {
   let response;
   try {
-    response = await fetch(path, body === undefined ? undefined : {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const headers = studyKey ? { 'X-Study-Key': studyKey } : {};
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers,
+      body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new Error('Не удалось связаться с сервером. Проверь подключение и попробуй снова.');
   }
@@ -29,6 +28,22 @@ export function getSession(id) {
 
 export function sendMessage(id, body) {
   return request(`/api/sessions/${encodeURIComponent(id)}/messages`, body);
+}
+
+export function generateExercise(topic, difficulty, previousFormula) {
+  return request('/api/ai/tasks', { topic, difficulty, ...(previousFormula ? { previous_formula: previousFormula } : {}) });
+}
+
+export function generateAssessment(studyKey, body) {
+  return request('/api/ai/assessments', body, studyKey);
+}
+
+export function getGeneratedAssessment(studyKey, id) {
+  return request(`/api/ai/assessments/${encodeURIComponent(id)}`, undefined, studyKey);
+}
+
+export function submitGeneratedAssessment(studyKey, id, body) {
+  return request(`/api/ai/assessments/${encodeURIComponent(id)}/submissions`, body, studyKey);
 }
 
 export function createRequestId() {

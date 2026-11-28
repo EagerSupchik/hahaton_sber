@@ -71,7 +71,7 @@ export function Overview({ profile, onNavigate, onTopic, onPractice }) {
   </>;
 }
 
-export function TaskLibrary({ profile, topic, onTopic, onPractice }) {
+export function TaskLibrary({ profile, topic, onTopic, onPractice, onGenerate }) {
   const [difficulty, setDifficulty] = useState('all');
   const selected = topic === 'all' ? null : topicProgress(profile, topic);
   const visible = PRACTICE.filter(task => (topic === 'all' || task.topicId === topic) && (difficulty === 'all' || task.difficulty === difficulty));
@@ -80,6 +80,7 @@ export function TaskLibrary({ profile, topic, onTopic, onPractice }) {
     <div className="learning-filters">
       <label>Тема <select value={topic} onChange={event => onTopic(event.target.value)}><option value="all">Все темы</option>{TOPICS.map(item => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
       <label>Сложность <select value={difficulty} onChange={event => setDifficulty(event.target.value)}><option value="all">Все уровни</option>{DIFFICULTIES.map(level => <option value={level.id} key={level.id}>{level.title}</option>)}</select></label>
+      <button className="learning-button" type="button" disabled={topic === 'all'} onClick={() => onGenerate(topic, difficulty)}>Сгенерировать задачу</button>
     </div>
     {selected && <div className="learning-filter-summary"><strong>{selected.solved} из {selected.total} решено</strong>{selected.level && <span>Рекомендуемый уровень · {difficultyName(selected.level)}</span>}</div>}
     {DIFFICULTIES.map(level => {
@@ -96,10 +97,13 @@ export function TaskLibrary({ profile, topic, onTopic, onPractice }) {
   </>;
 }
 
-export function AssessmentList({ kind, profile, onOpen }) {
+export function AssessmentList({ kind, profile, onOpen, onGenerated }) {
   const control = kind === 'controls';
   return <>
     <PageTitle>{control ? 'Контрольные' : 'Тесты'}</PageTitle>
+    {control && <div className="generated-actions"><button className="learning-button" type="button" onClick={onGenerated}>
+      {profile.generatedAssessmentId ? 'Открыть сгенерированную контрольную' : 'Сгенерировать контрольную'}
+    </button></div>}
     <div className="learning-grid">{(control ? CONTROLS : TESTS).map(assessment => {
       const last = profile.attempts.findLast(attempt => attempt.assessmentId === assessment.id);
       const draft = profile.drafts[assessment.id];
@@ -169,6 +173,7 @@ export function AssessmentResult({ assessment, attempt, onRetry, onReview, onBac
 export function ProgressView({ profile, onTopic, onAttempt, onTests }) {
   return <>
     <PageTitle>Прогресс</PageTitle>
+    {Object.keys(profile.generatedSolved ?? {}).length > 0 && <p className="learning-filter-summary">Решено сгенерированных задач · {Object.keys(profile.generatedSolved).length}</p>}
     <div className="progress-list">{TOPICS.map(topic => {
       const progress = topicProgress(profile, topic.id);
       return <article className="progress-row" key={topic.id}>
@@ -182,7 +187,8 @@ export function ProgressView({ profile, onTopic, onAttempt, onTests }) {
     <div className="learning-section-heading"><h2>Последние работы</h2></div>
     {profile.attempts.length ? <div className="progress-list">
       {[...profile.attempts].reverse().slice(0, 8).map(attempt => {
-        const assessment = [...TESTS, ...CONTROLS].find(item => item.id === attempt.assessmentId);
+        const assessment = attempt.generatedTopic ? { title: `${getTopic(attempt.generatedTopic)?.title} · контрольная`, kind: 'generated' }
+          : [...TESTS, ...CONTROLS].find(item => item.id === attempt.assessmentId);
         return assessment && <button type="button" className="progress-attempt" key={attempt.id} onClick={() => onAttempt(assessment, attempt)}>
           <span>{assessment.title}<small>{formatDate(attempt.submittedAt)}</small></span><strong>{attempt.results.filter(result => result.correct).length} / {attempt.results.length}</strong><b aria-hidden="true">›</b>
         </button>;

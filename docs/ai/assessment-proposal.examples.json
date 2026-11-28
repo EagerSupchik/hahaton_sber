@@ -1,0 +1,239 @@
+{
+  "status": "proposal",
+  "readiness": {
+    "request": {
+      "method": "GET",
+      "path": "/api/assessment/readiness",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "assessment_available": true,
+        "evidence_version": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "completed_exercises": 3,
+        "unassisted_exercises": 3,
+        "transfer_exercises": 1,
+        "studied_topics": [
+          "radical",
+          "rational"
+        ],
+        "weak_topics": [],
+        "reasons": []
+      }
+    }
+  },
+  "start": {
+    "request": {
+      "method": "POST",
+      "path": "/api/assessments",
+      "body": {
+        "request_id": "example-start-001",
+        "evidence_version": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "assessment",
+        "assessment_id": "example-assessment",
+        "status": "active",
+        "version": 0,
+        "question_count": 3,
+        "question_index": 1,
+        "exercise": {
+          "exercise_id": "example-exercise",
+          "topic": "radical",
+          "difficulty": 1,
+          "task": "Вычисли предел (√(36+5x)−6)/x при x→0 без правила Лопиталя. Обоснуй предельный переход."
+        },
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ]
+      }
+    }
+  },
+  "restore": {
+    "request": {
+      "method": "GET",
+      "path": "/api/assessments/example-assessment",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "assessment",
+        "assessment_id": "example-assessment",
+        "status": "active",
+        "version": 0,
+        "question_count": 3,
+        "question_index": 1,
+        "exercise": {
+          "exercise_id": "example-exercise",
+          "topic": "radical",
+          "difficulty": 1,
+          "task": "Вычисли предел (√(36+5x)−6)/x при x→0 без правила Лопиталя. Обоснуй предельный переход."
+        },
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ]
+      }
+    }
+  },
+  "submit": {
+    "request": {
+      "method": "POST",
+      "path": "/api/assessments/example-assessment/submissions",
+      "body": {
+        "exercise_id": "example-exercise",
+        "text": "Пытаюсь обосновать вычисление предела.",
+        "request_id": "example-submit-001",
+        "expected_version": 0
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "assessment",
+        "assessment_id": "example-assessment",
+        "status": "active",
+        "version": 1,
+        "question_count": 3,
+        "question_index": 2,
+        "exercise": {
+          "exercise_id": "example-exercise-002",
+          "topic": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход."
+        },
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ]
+      }
+    }
+  },
+  "help_blocked": {
+    "request": {
+      "method": "POST",
+      "path": "/api/assessments/example-assessment/submissions",
+      "body": {
+        "exercise_id": "example-exercise",
+        "request_id": "example-help-001",
+        "expected_version": 0,
+        "text": "Нужна подсказка",
+        "hint": true
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "assessment",
+        "assessment_id": "example-assessment",
+        "status": "active",
+        "version": 0,
+        "question_count": 3,
+        "question_index": 1,
+        "exercise": {
+          "exercise_id": "example-exercise",
+          "topic": "radical",
+          "difficulty": 1,
+          "task": "Вычисли предел (√(36+5x)−6)/x при x→0 без правила Лопиталя. Обоснуй предельный переход."
+        },
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ],
+        "notice": "Подсказки в проверочной отключены. Можно вернуться к обучению."
+      }
+    }
+  },
+  "version_conflict": {
+    "request": {
+      "method": "POST",
+      "path": "/api/assessments/example-assessment/submissions",
+      "body": {
+        "exercise_id": "example-exercise",
+        "request_id": "example-conflict-001",
+        "expected_version": 0,
+        "text": "Мой итог"
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "error": "Версия проверочной устарела"
+      }
+    }
+  },
+  "completed": {
+    "request": {
+      "method": "GET",
+      "path": "/api/assessments/example-assessment",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "assessment",
+        "assessment_id": "example-assessment",
+        "status": "completed",
+        "version": 3,
+        "question_count": 3,
+        "question_index": null,
+        "exercise": null,
+        "allowed_actions": [
+          "review"
+        ],
+        "result": {
+          "score": 2,
+          "max_score": 3,
+          "solved_count": 2,
+          "reasoning": {
+            "verified": 2,
+            "insufficient": 1,
+            "incorrect": 0
+          },
+          "demonstrated_topics": [
+            "rational"
+          ],
+          "weak_topics": [
+            "radical"
+          ],
+          "recommendation": "Повтори область определения и эквивалентные преобразования выражений с корнями."
+        }
+      }
+    }
+  },
+  "leave": {
+    "request": {
+      "method": "POST",
+      "path": "/api/assessments/example-assessment/return-to-learning",
+      "body": {
+        "request_id": "example-leave-001",
+        "expected_version": 0
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "mode": "learning",
+        "assessment_id": "example-assessment",
+        "status": "abandoned",
+        "version": 1,
+        "question_count": 3,
+        "question_index": null,
+        "exercise": null,
+        "allowed_actions": [],
+        "review_exercise": {
+          "exercise_id": "example-exercise",
+          "topic": "radical",
+          "difficulty": 1,
+          "task": "Вычисли предел (√(36+5x)−6)/x при x→0 без правила Лопиталя. Обоснуй предельный переход."
+        }
+      }
+    }
+  }
+}

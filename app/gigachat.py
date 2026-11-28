@@ -10,7 +10,8 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from uuid import uuid4
 
-from app.config import Settings
+from app.config import DEFAULT_BASE_URL, Settings
+from app.prompts import RESPONSE_FIELDS
 
 
 class ProviderError(Exception):
@@ -83,14 +84,27 @@ class GigaChatClient:
             return token
 
     def complete_json(self, system: str, context: dict) -> dict:
-        body = json.dumps({
+        data = {
             "model": self.settings.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
             "temperature": 0.15,
             "max_tokens": 1200,
             "stream": False,
-        }, ensure_ascii=False).encode("utf-8")
+        }
+        fields = RESPONSE_FIELDS.get(system)
+        if fields and self.settings.base_url == DEFAULT_BASE_URL:
+            data["response_format"] = {
+                "type": "json_schema",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {name: {"type": schema} if isinstance(schema, str) else schema for name, schema in fields.items()},
+                    "required": list(fields),
+                    "additionalProperties": False,
+                },
+            }
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         token = self._access_token()
         for attempt in range(2):
             request = Request(self.settings.base_url + "/chat/completions", data=body,

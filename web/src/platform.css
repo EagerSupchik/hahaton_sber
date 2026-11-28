@@ -239,6 +239,9 @@
 .tutor-view .exercise-instruction { font-family: Georgia, 'Times New Roman', serif; }
 .review-source { display: flex; align-items: flex-start; justify-content: space-between; gap: 7px; flex-wrap: wrap; margin-bottom: 8px; color: var(--muted); font-size: 12px; }
 .review-source .learning-link { padding-block: 0; }
+.generated-answer { display: grid; gap: 5px; margin-bottom: 12px; font-weight: 650; }
+.generated-answer textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--panel); color: var(--ink); }
+.generated-actions { margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
 
 @media (max-width: 1040px) {
   .platform { grid-template-columns: 175px minmax(0, 1fr); }

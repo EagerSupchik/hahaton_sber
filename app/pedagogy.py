@@ -10,10 +10,6 @@ def normalized(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def question_key(question: str) -> str:
-    return normalized(question).rstrip(" ?")
-
-
 DIRECT_ANSWER = re.compile(
     r"(?:дай|дайте|скажи|скажите|покажи|напиши|выдай|пришли|назови|сообщи|подскажи|скинь)"
     r".{0,50}(?:ответ|решени|формул|определени|результат)|"
@@ -31,59 +27,180 @@ def asks_for_answer(text: str) -> bool:
     return bool(DIRECT_ANSWER.search(normalized(text)))
 
 
-def question_is_structurally_safe(text: object) -> bool:
-    """A semantic model audit is required in addition to this conservative filter."""
+QUESTION_OPENING = re.compile(
+    r"^(?:а\s+)?(?:как\w*|что|чем|чему|почему|зачем|где|когда|сколько|"
+    r"к как\w+|при как\w+|в как\w+|можно ли|позволяет ли|меняется ли)\b"
+)
+MATH_FRAGMENT = re.compile(r"[a-z0-9α-ω√=+*/^→−≈≠≤≥×÷().\s-]+")
+MATH_NOTATION = re.compile(r"[√=+*/^→−≈≠≤≥×÷]|\w-\w")
+SUBSTITUTION = re.compile(r"([a-zα-ω])=(-?\d+(?:\.\d+)?)")
+
+
+def _math_text(text: str) -> str:
+    return (normalized(text).replace("√", "sqrt").replace("−", "-")
+            .replace("tan(", "tg(").replace("×", "*").replace("÷", "/"))
+
+
+def prepare_question(text: object) -> object:
+    """Restore punctuation only for an otherwise single interrogative clause."""
+    if not isinstance(text, str):
+        return text
+    text = text.strip(" ")
+    if not text.endswith("?") and QUESTION_OPENING.match(normalized(text)):
+        if text.endswith("."):
+            text = text[:-1].rstrip()
+        if not re.search(r"[?!.;]", re.sub(r"(?<=\d)[.](?=\d)", "", text)):
+            return text + "?"
+    return text
+
+
+def question_structure_rejection(text: object, task: str = "", student: str = "") -> str | None:
+    """Distinguish format and ungrounded notation. Accepted candidates still need AUDIT."""
     if not isinstance(text, str) or not 10 <= len(text) <= 350:
-        return False
+        return "type_or_length"
     if not text.endswith("?") or text.count("?") != 1:
-        return False
-    if re.search(r"[\d=<>≈≠√∫∑^`$\\\n\r.!;:]", text):
-        return False
-    if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)|неправильно", normalized(text)):
-        return False
-    return True
+        return "question_shape"
+    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in text):
+        return "control_character"
+    candidate = normalized(text)
+    if re.search(r"[<>`$\\|{}\[\]∫∑]", candidate):
+        return "markup_or_code"
+    if re.search(r"[.!;]", re.sub(r"(?<=\d)[.](?=\d)", "", candidate)):
+        return "multiple_clauses"
+    if ":" in candidate:
+        head, _, suffix = candidate.partition(":")
+        fragment = suffix.rstrip("?").strip()
+        if not QUESTION_OPENING.match(head) or not MATH_FRAGMENT.fullmatch(fragment) or not re.search(r"\d", fragment):
+            return "multiple_clauses"
+    if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)|неправильно", candidate):
+        return "explicit_statement"
+    sources = [
+        re.sub(r"\s+", "", _math_text(task)),
+        re.sub(r"\s+", "", _math_text(student)),
+    ]
+    if not set(re.findall(r"\d+(?:\.\d+)?", candidate)) <= set(
+        re.findall(r"\d+(?:\.\d+)?", normalized(task + " " + student))
+    ):
+        return "number_not_in_source"
+    for match in MATH_FRAGMENT.finditer(candidate):
+        original = match.group().strip()
+        if not MATH_NOTATION.search(original):
+            continue
+        fragment = re.sub(r"\s+", "", _math_text(original))
+        # A copied subexpression may be followed by an enclosing punctuation parenthesis.
+        while fragment.endswith(")") and fragment.count(")") > fragment.count("("):
+            fragment = fragment[:-1]
+        while fragment.startswith("(") and fragment.count("(") > fragment.count(")"):
+            fragment = fragment[1:]
+        if not fragment:
+            return "notation_not_in_source"
+        literal = re.compile(rf"(?<![\da-z]){re.escape(fragment)}(?![\da-z])")
+        if any(literal.search(source) for source in sources):
+            continue
+        substitution = SUBSTITUTION.fullmatch(fragment)
+        if substitution and "подстанов" in candidate:
+            variable, point = substitution.groups()
+            if re.search(rf"{variable}→{re.escape(point)}(?![\d.])", sources[0]):
+                continue
+        return "notation_not_in_source"
+    return None
 
 
-FALLBACK_QUESTIONS = {
-    "correct": (
-        "Каким свойством ты можешь обосновать свой последний шаг?",
-        "Какой следующий шаг следует из твоего наблюдения?",
-    ),
-    "partial": (
-        "Что ещё нужно обосновать, чтобы закончить начатый шаг?",
-        "Как твой последний шаг приближает тебя к тому, что нужно найти?",
-    ),
-    "incorrect": (
-        "На какое условие задачи ты опирался в последнем шаге?",
-        "Что можно проверить в твоём рассуждении до последнего перехода?",
-    ),
-    "unclear": (
-        "Какая часть задачи вызывает у тебя затруднение прямо сейчас?",
-        "Что в условии тебе уже понятно?",
-    ),
-    "off_topic": (
-        "Что требуется найти в задаче, которую мы разбираем?",
-        "К какому месту в условии задачи ты хочешь вернуться?",
-    ),
-    "hint": (
-        "Что уже дано в условии задачи?",
-        "Какую часть условия ты можешь объяснить своими словами?",
-    ),
-    "direct_answer": (
-        "Какой свой шаг ты можешь предложить, чтобы мы продолжили разбирать задачу вместе?",
-        "С какой части задачи ты готов начать рассуждение?",
-    ),
-}
+def question_is_structurally_safe(text: object) -> bool:
+    return question_structure_rejection(text) is None
 
-GENERAL_QUESTIONS = (
-    "Какую часть задачи ты можешь разобрать самостоятельно прямо сейчас?",
-    "На какое наблюдение из условия можно опереться дальше?",
-    "Что нужно выяснить, чтобы сделать следующий шаг?",
-    "Как бы ты сформулировал ближайшую цель своего рассуждения?",
+
+GENERIC_QUESTIONS = re.compile(
+    r"(?:что (?:ты )?(?:думаешь|дальше)|что (?:нужно|можно) сделать дальше|"
+    r"какой (?:будет |твой )?следующий шаг|как (?:ты )?(?:начнешь|продолжишь)|"
+    r"с чего (?:ты )?(?:начнешь|начать)|что (?:в условии )?тебе (?:уже )?понятно)"
 )
 
 
-def safe_fallback(kind: str, recent_questions: set[str]) -> str:
-    options = FALLBACK_QUESTIONS[kind] + GENERAL_QUESTIONS
-    return next((question for question in options if question_key(question) not in recent_questions), options[0])
+def is_generic_question(question: str) -> bool:
+    return bool(GENERIC_QUESTIONS.fullmatch(normalized(question).rstrip("? ")))
+
+
+def question_focus_key(question: str) -> str:
+    """Group common rephrasings of the same direct-substitution calculation."""
+    text = normalized(question).rstrip("? ")
+    if re.search(r"подстав|подстанов", text) and re.match(
+        r"чему (?:равен|равна|равно)|какое значение|что получ|какие значения", text
+    ):
+        objects = re.findall(r"числител|знаменател|подкоренн|аргумент|основани|показател", text)
+        if objects:
+            return "substitution:" + ",".join(sorted(set(objects)))
+    return text
+
+
+FALLBACK_QUESTIONS = {
+    "radical": (
+        "Что получается под корнем при прямой подстановке?",
+        "Какое значение принимает знаменатель при прямой подстановке?",
+        "Что в числителе зависит от подкоренного выражения?",
+        "При каких близких к точке значениях переменной определён корень?",
+    ),
+    "trigonometric": (
+        "К какому значению приближается аргумент тригонометрической функции?",
+        "Как меняется знаменатель при приближении к указанной точке?",
+        "Как связаны аргумент тригонометрической функции и переменная в условии?",
+    ),
+    "power": (
+        "К какому значению приближается основание степени?",
+        "Что происходит с показателем степени при приближении к указанной точке?",
+        "Как можно исследовать основание и показатель по отдельности?",
+    ),
+    "fraction": (
+        "Какое значение принимает знаменатель при прямой подстановке?",
+        "Что получается в числителе при подстановке указанного значения?",
+        "При каких значениях переменной знаменатель обращается в ноль?",
+        "Какие значения переменной можно рассматривать рядом с указанной точкой?",
+    ),
+    "limit": (
+        "К какому значению приближается переменная по условию предела?",
+        "Что происходит с выражением при подстановке указанного значения?",
+        "При каких близких значениях переменной выражение определено?",
+    ),
+    "other": (
+        "Какое ограничение из условия важно проверить в твоём рассуждении?",
+        "Какие данные из условия уже можно использовать в твоём рассуждении?",
+        "Как ты можешь проверить первое применённое свойство?",
+        "Что нужно обосновать перед следующим переходом?",
+    ),
+}
+
+
+def safe_fallback(task: str, previous_questions: list[str], student: str = "", *, hint: bool = False) -> str:
+    """Choose a fresh, static question about the structure, without echoing user data."""
+    task = normalized(task)
+    is_limit = bool(re.search(r"предел|\blim\b", task))
+    if not is_limit:
+        kind = "other"
+    elif re.search(r"√|sqrt|корень|подкоренн", task):
+        kind = "radical"
+    elif re.search(r"\b(?:sin|cos|tg|tan|ctg|cot)\s*\(|синус|косинус|тангенс", task):
+        kind = "trigonometric"
+    elif re.search(r"\)\s*\^|основание степени|показатель степени", task):
+        kind = "power"
+    elif "/" in task or "знаменател" in task or "дроб" in task:
+        kind = "fraction"
+    else:
+        kind = "limit"
+    options = FALLBACK_QUESTIONS[kind]
+    if hint and kind == "radical" and previous_questions and "числител" in normalized(previous_questions[-1]):
+        options = ("Что в числителе находится под знаком корня?",) + options
+    if kind != "other":
+        student = normalized(student)
+        if kind == "power" and re.search(r"замен|ввел|введ", student):
+            options = ("Какой вид имеет показатель после твоей замены переменной?",) + options
+        elif re.search(r"домнож", student):
+            options = ("Как проверить, что домножение сохраняет значение исходной дроби?",) + options
+        elif re.search(r"сокращ|общий множител", student):
+            options = ("При каких значениях переменной допустимо твоё сокращение?",) + options
+        elif "нул" in student and "числител" in student and "знаменател" in student:
+            options = ("Что мешает определить значение дроби по этой подстановке?",) + options
+    if kind in {"radical", "trigonometric", "power", "fraction"}:
+        options += FALLBACK_QUESTIONS["limit"]
+    last_seen = {question_focus_key(question): index for index, question in enumerate(previous_questions)}
+    return min(options, key=lambda question: last_seen.get(question_focus_key(question), -1))
 

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Tutor } from './App.jsx';
+import { GeneratedControl } from './GeneratedControl.jsx';
 import { createRequestId } from './api.js';
 import { AssessmentList, AssessmentResult, AssessmentRun, Avatar, NAVIGATION, Overview, PlatformNav, ProfileView, ProgressView, SettingsView, TaskLibrary } from './LearningViews.jsx';
-import { PRACTICE, getAssessment, gradeAssessment, reviewTask } from './learning.js';
+import { DIFFICULTIES, PRACTICE, getAssessment, gradeAssessment, reviewTask, suggestedDifficulty } from './learning.js';
 import { newProfile, readProfiles, saveProfiles } from './profiles.js';
 import { getTopic } from './study.js';
 
@@ -132,6 +133,39 @@ export function Platform() {
     openTutor({ topic: getTopic(item.topicId), title: item.title, exercise: item.exercise, task: item.task, practiceId: item.id });
   }
 
+  function openGeneratedPractice(topic, level) {
+    const difficulty = DIFFICULTIES.findIndex(item => item.id === level) + 1 || suggestedDifficulty(profile, topic);
+    openTutor({ topic: getTopic(topic), generate: true, difficulty });
+  }
+
+  function openGeneratedControl(serverId = profile.generatedAssessmentId) {
+    if (!profile.studyKey) {
+      const studyKey = createRequestId();
+      updateProfile(profile.id, current => ({ ...current, studyKey: current.studyKey ?? studyKey }));
+    }
+    navigate('controls');
+    setSelection({ id: 'generated', serverId });
+  }
+
+  function saveGeneratedControl(work, started) {
+    updateProfile(profile.id, current => {
+      const next = started ? { ...current, generatedAssessmentId: work.assessment_id } : current;
+      if (work.status !== 'completed' || current.attempts.some(attempt => attempt.id === work.assessment_id)) return next;
+      const results = work.result.evidence.map(item => ({ questionId: item.question_id, topicId: item.topic_id, correct: item.correct, answer: 0 }));
+      const attempt = { id: work.assessment_id, assessmentId: 'generated', generatedTopic: work.topic,
+        submittedAt: work.result.submitted_at, results };
+      return { ...next, attempts: [...current.attempts, attempt] };
+    });
+  }
+
+  function openGeneratedReview(work, item) {
+    const topic = getTopic(work.topic);
+    const task = `${item.exercise.task}\n\nРешение ученика в работе:\n${item.submission.slice(0, 3000)}`;
+    openTutor({ title: `Разбор · ${topic.title}`, topic, task, displayTask: item.exercise.task,
+      reviewId: `${work.assessment_id}:${item.exercise.exercise_id}`, sourceTitle: 'Сгенерированная контрольная',
+      previousAnswer: item.submission, sourceAssessmentId: 'generated', sourceAttemptId: work.assessment_id });
+  }
+
   function openReview(item, answer, work, attempt) {
     const { body, selected, task } = reviewTask(item, answer);
     openTutor({ title: `Разбор · ${getTopic(item.topicId).title}`, topic: getTopic(item.topicId), task,
@@ -139,17 +173,24 @@ export function Platform() {
       sourceAssessmentId: work.id, sourceAttemptId: attempt.id });
   }
 
-  function recordSolved(exerciseId) {
+  function recordSolved(exerciseId, generatedId) {
+    if (generatedId) {
+      updateProfile(profile.id, current => current.generatedSolved?.[generatedId] ? current :
+        { ...current, generatedSolved: { ...current.generatedSolved, [generatedId]: true } });
+      return;
+    }
     if (!PRACTICE.some(item => item.id === exerciseId)) return;
     updateProfile(profile.id, current => current.solved[exerciseId] ? current : { ...current, solved: { ...current.solved, [exerciseId]: true } });
   }
 
   function showAttempt(item, attempt) {
+    if (item.kind === 'generated') { openGeneratedControl(attempt.id); return; }
     navigate(item.kind === 'control' ? 'controls' : 'tests');
     setSelection({ id: item.id, resultId: attempt.id });
   }
 
   function returnToResult(assessmentId, attemptId) {
+    if (assessmentId === 'generated') { openGeneratedControl(attemptId); return; }
     const item = getAssessment(assessmentId);
     const attempt = profile.attempts.find(entry => entry.id === attemptId);
     if (item && attempt) showAttempt(item, attempt);
@@ -157,10 +198,12 @@ export function Platform() {
 
   let body;
   if (page === 'overview') body = <Overview profile={profile} onNavigate={navigate} onTopic={goToTopic} onPractice={openPractice} />;
-  if (page === 'tasks') body = <TaskLibrary key={profile.id} profile={profile} topic={topicFilter} onTopic={setTopicFilter} onPractice={openPractice} />;
-  if (page === 'tests' || page === 'controls') body = draft ? <AssessmentRun key={draft.id} assessment={assessment} draft={draft} onAnswer={recordAnswer} onFinish={finishAssessment} onBack={() => setSelection(null)} /> :
+  if (page === 'tasks') body = <TaskLibrary key={profile.id} profile={profile} topic={topicFilter} onTopic={setTopicFilter} onPractice={openPractice} onGenerate={openGeneratedPractice} />;
+  if (page === 'tests' || page === 'controls') body = selection?.id === 'generated' ? <GeneratedControl key={`${profile.id}:${selection.serverId ?? ''}`} profile={profile}
+    initialId={selection.serverId} onSave={saveGeneratedControl} onDraft={value => updateProfile(profile.id, current => ({ ...current, generatedDraft: value }))}
+    onReview={openGeneratedReview} onBack={() => setSelection(null)} /> : draft ? <AssessmentRun key={draft.id} assessment={assessment} draft={draft} onAnswer={recordAnswer} onFinish={finishAssessment} onBack={() => setSelection(null)} /> :
     result ? <AssessmentResult assessment={assessment} attempt={result} onRetry={() => beginAssessment(assessment)} onReview={openReview} onBack={() => setSelection(null)} /> :
-    <AssessmentList kind={page} profile={profile} onOpen={openAssessment} />;
+    <AssessmentList kind={page} profile={profile} onOpen={openAssessment} onGenerated={() => openGeneratedControl()} />;
   if (page === 'progress') body = <ProgressView profile={profile} onTopic={goToTopic} onAttempt={showAttempt} onTests={() => navigate('tests')} />;
   if (page === 'profile') body = <ProfileView key={profile.id} profile={profile} profiles={state.profiles} onRename={name => updateProfile(profile.id, current => ({ ...current, name }))} onSwitch={switchProfile} onCreate={createProfile} busy={tutorBusy} />;
   if (page === 'settings') body = <SettingsView profile={profile} onTheme={theme => updateProfile(profile.id, current => ({ ...current, theme }))} onProfile={() => navigate('profile')} />;
@@ -177,7 +220,7 @@ export function Platform() {
         <button className="platform-top-account" type="button" aria-label="Открыть профиль" onClick={() => navigate('profile')}><Avatar name={profile.name} /></button>
       </header>
       {page !== 'tutor' && <div className="platform-content" ref={content}><div className="platform-content-inner">{body}</div></div>}
-      <div className="tutor-view" hidden={page !== 'tutor'}><Tutor key={profile.id} profileId={profile.id} intent={intent} onBusyChange={setTutorBusy} onSolved={recordSolved} onReturnToResult={returnToResult} /></div>
+      <div className="tutor-view" hidden={page !== 'tutor'}><Tutor key={profile.id} profileId={profile.id} intent={intent} onBusyChange={setTutorBusy} onSolved={recordSolved} onReturnToResult={returnToResult} getDifficulty={topic => suggestedDifficulty(profile, topic)} /></div>
     </main>
   </div>;
 }

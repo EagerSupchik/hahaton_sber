@@ -10,6 +10,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.config import Settings
+from app import prompts
+from app.assessment_mode import AssessmentService
+from app.gigachat import ProviderError
 from app.server import Handler, make_server
 from app.service import TutorService
 from app.store import Store
@@ -104,6 +107,30 @@ class MemorySocket:
         self.output.write(data)
 
 
+class GenerationModel:
+    """A provider fixture for exercising the HTTP layer without credentials."""
+
+    def __init__(self):
+        self.calls = []
+        self.fail_grade = False
+        self.reject_batch = False
+
+    def complete_json(self, system, context):
+        self.calls.append(system)
+        if system == prompts.GENERATE_COURSE:
+            return {"items": [{"title": f"Производная {i}", "instruction": "Найди производную и обоснуй ответ.",
+                               "formula": f"f(x) = x² + {i}x", "answer": f"2x + {i}",
+                               "criteria": "Применить правило суммы и дифференцировать оба слагаемых."}
+                              for i in range(1, context["count"] + 1)]}
+        if system == prompts.VERIFY_COURSE:
+            return {"valid": not self.reject_batch}
+        if system == prompts.GRADE_COURSE:
+            if self.fail_grade:
+                raise ProviderError("Временная ошибка модели")
+            return {"status": "verified" if context["student"].startswith("Обосновываю") else "incorrect"}
+        raise AssertionError("Unexpected provider call")
+
+
 class HandlerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -117,7 +144,8 @@ class HandlerTests(unittest.TestCase):
         headers["Content-Length"] = str(len(payload))
         raw = (f"{method} {path} HTTP/1.0\r\n" + "\r\n".join(f"{key}: {value}" for key, value in headers.items()) + "\r\n\r\n").encode() + payload
         sock = MemorySocket(raw)
-        Handler(sock, ("127.0.0.1", 12345), object(), service=self.service, slots=threading.BoundedSemaphore(8))
+        Handler(sock, ("127.0.0.1", 12345), object(), service=self.service, slots=threading.BoundedSemaphore(8),
+                assessments=getattr(self, "assessments", None))
         head, body = sock.output.getvalue().split(b"\r\n\r\n", 1)
         return int(head.split()[1]), json.loads(body)
 
@@ -152,6 +180,51 @@ class HandlerTests(unittest.TestCase):
 
     def test_preview_proxy_origin_matches_host(self):
         self.assertEqual(self.request("GET", "/api/health", headers={"Host": "terminal.local:4173", "Origin": "http://terminal.local:4173"})[0], 200)
+
+    def test_generated_exercise_is_verified_and_exposes_only_the_problem(self):
+        model = GenerationModel()
+        self.service.client = model
+        code, exercise = self.request("POST", "/api/ai/tasks", {"topic": "derivatives", "difficulty": 3})
+        self.assertEqual(code, 201)
+        self.assertEqual(model.calls, [prompts.GENERATE_COURSE, prompts.VERIFY_COURSE])
+        self.assertEqual(set(exercise), {"exercise_id", "topic", "difficulty", "task", "title"})
+        code, session = self.request("POST", "/api/sessions", {"task": exercise["task"], "difficulty": 3})
+        self.assertEqual((code, session["difficulty"]), (201, 3))
+        self.assertNotIn("предел", session["messages"][0]["content"].lower())
+        model.reject_batch = True
+        self.assertEqual(self.request("POST", "/api/ai/tasks", {"topic": "derivatives", "difficulty": 3})[0], 503)
+
+    def test_generated_assessment_is_private_retryable_and_restorable(self):
+        model = GenerationModel()
+        self.assessments = AssessmentService(self.store.path, model, question_count=2)
+        headers = {"X-Study-Key": str(uuid4())}
+        request = {"topic": "derivatives", "difficulty": 2, "request_id": str(uuid4())}
+        self.assertEqual(self.request("POST", "/api/ai/assessments", request)[0], 403)
+        code, work = self.request("POST", "/api/ai/assessments", request, headers)
+        self.assertEqual(code, 201)
+        self.assertEqual(self.request("POST", "/api/ai/assessments", request, headers), (code, work))
+        url = f"/api/ai/assessments/{work['assessment_id']}"
+        self.assertEqual(self.request("GET", url, headers={"X-Study-Key": str(uuid4())})[0], 404)
+        self.assertNotIn("answer", work["exercise"])
+        submission = {"exercise_id": work["exercise"]["exercise_id"], "text": "Обосновываю правило суммы",
+                      "expected_version": 0, "request_id": str(uuid4())}
+        model.fail_grade = True
+        self.assertEqual(self.request("POST", url + "/submissions", submission, headers)[0], 503)
+        self.assertEqual(self.request("GET", url, headers=headers)[1]["version"], 0)
+        model.fail_grade = False
+        code, next_work = self.request("POST", url + "/submissions", submission, headers)
+        self.assertEqual((code, next_work["question_index"]), (200, 2))
+        self.assertEqual(self.request("POST", url + "/submissions", submission, headers), (code, next_work))
+        final = {"exercise_id": next_work["exercise"]["exercise_id"], "text": "Мой ответ неверный",
+                 "expected_version": 1, "request_id": str(uuid4())}
+        code, completed = self.request("POST", url + "/submissions", final, headers)
+        self.assertEqual((code, completed["status"], completed["result"]["score"]), (200, "completed", 1))
+        review = completed["result"]["reviews"][0]
+        self.assertEqual(review["submission"], final["text"])
+        self.assertNotIn("answer", review["exercise"])
+        self.assertNotIn("criteria", review["exercise"])
+        self.assessments = AssessmentService(self.store.path, model, question_count=2)
+        self.assertEqual(self.request("GET", url, headers=headers), (200, completed))
 
 
 if __name__ == "__main__":

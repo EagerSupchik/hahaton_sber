@@ -4,6 +4,11 @@ export const DIFFICULTIES = [
   { id: 'intro', title: 'Начальный' }, { id: 'core', title: 'Базовый' }, { id: 'advanced', title: 'Повышенный' },
 ];
 
+export function suggestedDifficulty(profile, topicId) {
+  const { level } = topicProgress(profile, topicId);
+  return Math.max(1, DIFFICULTIES.findIndex(item => item.id === level) + 1);
+}
+
 const advanced = {
   limits: ['Предел с тригонометрией', 'Вычисли предел и обоснуй каждый переход.', 'lim (1 − cos x) / x²,  x → 0'],
   derivatives: ['Экстремумы функции', 'Найди точки экстремума и объясни, как меняется знак производной.', 'f(x) = x³ − 3x² + 2'],

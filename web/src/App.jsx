@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { createRequestId, createSession, getSession, readChats, saveChats, sendMessage } from './api.js';
+import { createRequestId, createSession, generateExercise, getSession, readChats, saveChats, sendMessage } from './api.js';
 import { Conversation, Icon, Sidebar, SolutionAttachment, Welcome } from './StudyPanels.jsx';
 import { SOLUTION_TYPES, loadSolutionFiles, readSolutionFile, saveSolutionFile, solutionText } from './solution-files.js';
-import { MAX_TEXT, getExercise, getTopic, makeSessionBody, nextExercise, parseOpening } from './study.js';
+import { MAX_TEXT, getExercise, getTopic, makeSessionBody, nextExercise, parseOpening, splitTask } from './study.js';
 
 const NEW_CHAT = 'new';
 const HINT_TEXT = 'Мне нужен вопрос проще';
 
-export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToResult }) {
+export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToResult, getDifficulty }) {
   const [chats, setChats] = useState(() => readChats(profileId));
   const [thread, setThread] = useState(null);
   const [demo, setDemo] = useState(null);
@@ -27,6 +27,7 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
   const menuToggle = useRef(null);
 
   const current = thread?.sessions.at(-1);
+  const activeLesson = thread?.item.lessons.at(-1);
   const pending = current ? pendingBySession[current.id] : null;
   const draftFile = current ? draftFiles[current.id] : null;
   const currentTopic = getTopic(thread?.item.topicId) ?? (current?.scenario_id ? getTopic('limits') : undefined);
@@ -35,7 +36,7 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
   const completed = current?.status === 'completed';
   const welcome = !thread && !demo;
   const busy = Boolean(activity);
-  const next = completed && currentTopic ? nextExercise(currentTopic.id,
+  const next = completed && currentTopic ? activeLesson.generatedId || nextExercise(currentTopic.id,
     thread.item.lessons.map((lesson, index) => lesson.exerciseId ?? thread.sessions[index].scenario_id)) : undefined;
   const visibleError = failure ?? (pending && !busy && !completed ? {
     message: 'Осталось сообщение без подтверждения. Можно повторить отправку или вернуться к черновику.',
@@ -136,10 +137,12 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
 
   function startExercise(plan, continuation = null) {
     return run('start', async () => {
-      const created = await createSession(makeSessionBody(plan));
+      const generated = plan.generate ? await generateExercise(plan.topic.id, plan.difficulty, plan.previousFormula) : null;
+      const body = generated ? { task: generated.task, difficulty: generated.difficulty } : makeSessionBody(plan);
+      const created = await createSession(body);
       const lesson = { id: created.id, exerciseId: plan.exercise?.id, practiceId: plan.practiceId,
         displayTask: plan.displayTask, reviewId: plan.reviewId, sourceTitle: plan.sourceTitle, previousAnswer: plan.previousAnswer,
-        sourceAssessmentId: plan.sourceAssessmentId, sourceAttemptId: plan.sourceAttemptId };
+        sourceAssessmentId: plan.sourceAssessmentId, sourceAttemptId: plan.sourceAttemptId, generatedId: generated?.exercise_id };
       const ownTitle = plan.task?.split('\n')[0];
       const item = continuation ? {
         ...continuation.item,
@@ -148,7 +151,7 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
         lessons: [...continuation.item.lessons, lesson],
       } : {
         id: created.id,
-        title: plan.title ?? (ownTitle ? (ownTitle.length > 42 ? `${ownTitle.slice(0, 41).trimEnd()}…` : ownTitle) : plan.topic.title),
+        title: generated?.title ?? plan.title ?? (ownTitle ? (ownTitle.length > 42 ? `${ownTitle.slice(0, 41).trimEnd()}…` : ownTitle) : plan.topic.title),
         topicId: plan.topic?.id,
         opening: plan.opening,
         lessons: [lesson],
@@ -171,7 +174,7 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
   }
 
   function recordCompletion(session, lesson) {
-    if (session.status === 'completed' && !lesson.reviewId) onSolved(lesson.practiceId ?? lesson.exerciseId ?? session.scenario_id);
+    if (session.status === 'completed' && !lesson.reviewId) onSolved(lesson.practiceId ?? lesson.exerciseId ?? session.scenario_id, lesson.generatedId);
   }
 
   function setPending(request) {
@@ -246,12 +249,16 @@ export function Tutor({ profileId, intent, onBusyChange, onSolved, onReturnToRes
       setFailure({ message: plan.error });
       return;
     }
-    startExercise(plan);
+    if (plan.exercise) startExercise({ topic: plan.topic, opening: plan.opening, generate: true, difficulty: getDifficulty(plan.topic.id) });
+    else startExercise(plan);
   }
 
   function continuePractice() {
     if (!next || !thread || !current) return;
-    startExercise({ topic: currentTopic, exercise: next }, thread);
+    if (activeLesson.generatedId) {
+      startExercise({ topic: currentTopic, generate: true, difficulty: getDifficulty(currentTopic.id),
+        previousFormula: splitTask(current.task).formula }, thread);
+    } else startExercise({ topic: currentTopic, exercise: next }, thread);
   }
 
   function selectTopic(topicId) {

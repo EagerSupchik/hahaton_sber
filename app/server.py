@@ -1,5 +1,6 @@
 """Local HTTP API and built Web UI, using only the Python standard library."""
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -10,7 +11,9 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 from uuid import UUID
 
+from app.assessment_mode import AssessmentService
 from app.config import Settings
+from app.generated_content import generate_course_exercises
 from app.gigachat import GigaChatClient, ProviderError
 from app.scenarios import SCENARIOS
 from app.service import TutorService
@@ -21,8 +24,9 @@ WEB_ROOT = Path(__file__).resolve().parents[1] / "web" / "dist" / "client"
 
 
 class Handler(BaseHTTPRequestHandler):
-    def __init__(self, *args, service: TutorService, slots: threading.BoundedSemaphore, **kwargs):
+    def __init__(self, *args, service: TutorService, slots: threading.BoundedSemaphore, assessments=None, **kwargs):
         self.service = service
+        self.assessments = assessments
         self.slots = slots
         super().__init__(*args, **kwargs)
 
@@ -68,6 +72,22 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise NotFound("Занятие не найдено") from None
 
+    def _study_key(self) -> str:
+        try:
+            key = UUID(self.headers.get("X-Study-Key", ""))
+            if key.version != 4:
+                raise ValueError
+        except ValueError:
+            raise PermissionError("Не удалось определить локальный профиль") from None
+        return hashlib.sha256(key.bytes).hexdigest()
+
+    @staticmethod
+    def _assessment_id(path: str, suffix: str = "") -> str:
+        try:
+            return str(UUID(path.removeprefix("/api/ai/assessments/").removesuffix(suffix)))
+        except ValueError:
+            raise NotFound("Проверочная не найдена") from None
+
     def do_GET(self):
         if not self._trusted_request():
             self._json(403, {"error": "Недопустимый источник запроса"})
@@ -81,12 +101,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, SCENARIOS)
             elif path.startswith("/api/sessions/"):
                 self._json(200, self.service.store.get(self._session_id(path)).public())
+            elif self.assessments and path.startswith("/api/ai/assessments/"):
+                self._json(200, self.assessments.get(self._study_key(), self._assessment_id(path)))
             elif path.startswith("/api/"):
                 raise NotFound("Маршрут не найден")
             else:
                 self._static(path)
         except NotFound as error:
             self._json(404, {"error": str(error)})
+        except PermissionError as error:
+            self._json(403, {"error": str(error)})
 
     def _static(self, path: str) -> None:
         relative = unquote(path).lstrip("/") or "index.html"
@@ -123,12 +147,29 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Ожидается JSON-объект")
             path = urlparse(self.path).path
             if path == "/api/sessions":
-                if set(data) - {"scenario_id", "task"}:
+                if set(data) - {"scenario_id", "task", "difficulty"}:
                     raise ValueError("Неизвестные поля запроса")
-                for value in data.values():
-                    if not isinstance(value, str):
+                for key, value in data.items():
+                    if key != "difficulty" and not isinstance(value, str):
                         raise ValueError("Ожидается строка")
                 self._json(201, self.service.create(**data))
+            elif path == "/api/ai/tasks":
+                if set(data) not in ({"topic", "difficulty"}, {"topic", "difficulty", "previous_formula"}):
+                    raise ValueError("Выберите тему и сложность")
+                previous = data.get("previous_formula", "")
+                if not isinstance(previous, str) or len(previous) > 180:
+                    raise ValueError("Некорректное предыдущее выражение")
+                items = generate_course_exercises(self.service.client, data["topic"], data["difficulty"], 1,
+                                                  (previous,) if previous else ())
+                self._json(201, items[0].public())
+            elif self.assessments and path == "/api/ai/assessments":
+                if set(data) != {"topic", "difficulty", "request_id"}:
+                    raise ValueError("Выберите параметры проверочной")
+                self._json(201, self.assessments.start_generated(self._study_key(), **data))
+            elif self.assessments and path.startswith("/api/ai/assessments/") and path.endswith("/submissions"):
+                if set(data) != {"exercise_id", "text", "request_id", "expected_version"}:
+                    raise ValueError("Некорректное решение")
+                self._json(200, self.assessments.submit(self._study_key(), self._assessment_id(path, "/submissions"), **data))
             elif path.startswith("/api/sessions/") and path.endswith("/messages"):
                 if set(data) - {"text", "request_id", "expected_version", "hint"}:
                     raise ValueError("Неизвестные поля запроса")
@@ -141,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "Проверьте формат и поля запроса"})
         except NotFound as error:
             self._json(404, {"error": str(error)})
+        except PermissionError as error:
+            self._json(403, {"error": str(error)})
         except Conflict as error:
             self._json(409, {"error": str(error)})
         except ProviderError as error:
@@ -155,7 +198,8 @@ class Handler(BaseHTTPRequestHandler):
 def make_server(settings: Settings, service: TutorService | None = None) -> ThreadingHTTPServer:
     if service is None:
         service = TutorService(Store(settings.db_path), GigaChatClient(settings))
-    handler = partial(Handler, service=service, slots=threading.BoundedSemaphore(8))
+    assessments = AssessmentService(service.store.path, service.client)
+    handler = partial(Handler, service=service, assessments=assessments, slots=threading.BoundedSemaphore(8))
     server = ThreadingHTTPServer((settings.host, settings.port), handler)
     server.daemon_threads = True
     return server
@@ -165,7 +209,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = Settings.from_env()
     with make_server(settings) as server:
-        print(f"Шаг: http://{settings.host}:{settings.port} (GigaChat вызывается только при сообщении студента)")
+        print(f"Шаг: http://{settings.host}:{settings.port}")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
