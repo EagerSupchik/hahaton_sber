@@ -19,12 +19,15 @@ class Exercise:
     criteria: str
     title: str = ""
     generated: bool = False
+    options: tuple[str, ...] = ()
 
     def public(self) -> dict:
         result = {"exercise_id": self.exercise_id, "topic": self.topic,
                   "difficulty": self.difficulty, "task": self.task}
         if self.generated:
             result["title"] = self.title
+        if self.options:
+            result["options"] = self.options
         return result
 
 
@@ -97,29 +100,30 @@ FAMILIES = {
 }
 
 
+def generate_exercise(topic: str, difficulty: int, excluded: set[str]) -> Exercise:
+    if topic not in TOPICS or type(difficulty) is not int or not 1 <= difficulty <= 3:
+        raise ValueError("Некорректная подтема или сложность")
+    rng = SystemRandom()
+    for _ in range(64):
+        a, b, d = rng.randint(6, 18), rng.randint(2, 12), rng.randint(2, 6)
+        expression, point, answer, criteria = FAMILIES[topic](difficulty, a, b, d)
+        task = (f"Вычисли предел {expression} при x→{point} без правила Лопиталя. "
+                "Обоснуй предельный переход.")
+        if task_key(task) not in excluded:
+            return Exercise(str(uuid4()), topic, difficulty, task, answer, criteria)
+    raise RuntimeError("Не удалось выбрать новое условие")
+
+
 def generate_exercises(topics: list[str], excluded: set[str], count: int = 3) -> list[Exercise]:
     if not topics or any(topic not in TOPICS for topic in topics) or type(count) is not int or not 1 <= count <= 9:
         raise ValueError("Нет подходящих изученных подтем или неверное число заданий")
-    rng = SystemRandom()
-    # Prefer weak studied topics when the application puts them first.
     topics = list(dict.fromkeys(topics))
     used = set(excluded)
     result = []
     for index in range(count):
-        topic = topics[index % len(topics)]
-        difficulty = index % 3 + 1
-        for _ in range(64):
-            a, b, d = rng.randint(6, 18), rng.randint(2, 12), rng.randint(2, 6)
-            expression, point, answer, criteria = FAMILIES[topic](difficulty, a, b, d)
-            task = (f"Вычисли предел {expression} при x→{point} без правила Лопиталя. "
-                    "Обоснуй предельный переход.")
-            key = task_key(task)
-            if key not in used:
-                used.add(key)
-                result.append(Exercise(str(uuid4()), topic, difficulty, task, answer, criteria))
-                break
-        else:
-            raise RuntimeError("Не удалось выбрать новое условие")
+        exercise = generate_exercise(topics[index % len(topics)], index % 3 + 1, used)
+        used.add(task_key(exercise.task))
+        result.append(exercise)
     return result
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ExerciseMath } from './ExerciseMath.jsx';
+import { Glyph } from './WorkspaceIcons.jsx';
 import { isSolutionImage } from './solution-files.js';
 import { DEMOS, TOPICS, getExercise, splitTask } from './study.js';
 
@@ -98,7 +99,7 @@ export function SolutionAttachment({ file, compact = false, onRemove }) {
     {preview && <img src={preview} alt="Фото решения" onError={() => setPreview('')} />}
     <div className="solution-file-label">
       {compact || !url ? <span>{file.name}</span> : <a href={url} download={file.name}>{file.name}</a>}
-      {onRemove && <button type="button" className="icon-button" aria-label="Убрать файл решения" onClick={onRemove}><Icon name="close" /></button>}
+      {onRemove && <button type="button" className="icon-button" aria-label="Убрать файл решения" onClick={onRemove}><Glyph name="close" size={16} /></button>}
     </div>
   </div>;
 }

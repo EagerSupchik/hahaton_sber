@@ -1,4 +1,4 @@
-async function request(path, body, studyKey) {
+export async function request(path, body, studyKey) {
   let response;
   try {
     const headers = studyKey ? { 'X-Study-Key': studyKey } : {};
