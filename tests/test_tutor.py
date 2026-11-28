@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from app import prompts
 from app.gigachat import ProviderError, ProviderFormatError
-from app.pedagogy import asks_for_answer, question_is_structurally_safe
+from app.pedagogy import asks_for_answer, question_is_structurally_safe, question_structure_rejection
 from app.service import TutorService
 from app.store import Conflict, Store
 
@@ -49,7 +49,7 @@ class TutorTests(unittest.TestCase):
                                   expected_version=self.store.get(self.session["id"]).version, **kwargs)
 
     def model_turn(self, evaluation=None, question="Как ты проверишь своё преобразование?"):
-        self.model.responses.extend([evaluation or assessment(), {"question": question}, {"safe": True}])
+        self.model.responses.extend([evaluation or assessment(), {"question": question}, {"safe": True, "reason": "ok"}])
 
     def test_session_creation_never_contacts_provider(self):
         self.assertEqual(self.model.calls, [])
@@ -79,33 +79,130 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(result["completed_steps_count"], 1)
 
     def test_hint_simplifies_without_claiming_student_success(self):
-        self.model.responses = [{"question": "Что в условии тебе уже понятно?"}, {"safe": True}]
+        self.model.responses = [{"question": "Чему равен корень из единицы?"}, {"safe": True, "reason": "ok"}]
         result = self.send("Мне нужен вопрос проще", hint=True)
         self.assertEqual(result["difficulty"], 1)
         self.assertEqual(result["completed_steps_count"], 0)
         self.assertEqual(self.model.calls[0][0], prompts.GUIDE)
+        self.assertEqual(self.model.calls[0][1]["last_question"], self.session["messages"][0]["content"])
+
+    def test_original_number_reference_still_requires_audit(self):
+        candidate = "Что получится в числителе при подстановке 0?"
+        self.model_turn(question=candidate)
+        result = self.send()
+        self.assertEqual(result["messages"][-1]["content"], candidate)
+        self.assertEqual(self.model.calls[-1][0], prompts.AUDIT)
+        self.assertIsNotNone(question_structure_rejection("Не будет ли ответом 42?", self.session["task"]))
+
+    def test_missing_punctuation_and_grounded_notation_still_require_audit(self):
+        candidate = "Чему равен числитель дроби при подстановке x = 0"
+        self.model_turn(question=candidate)
+        result = self.send()
+        self.assertEqual(result["messages"][-1]["content"], candidate + "?")
+        self.assertEqual(self.model.calls[-1][0], prompts.AUDIT)
+
+    def test_grounding_accepts_subexpression_but_not_inserted_calculation(self):
+        task = self.session["task"]
+        student = "Домножу на √(1+x)+1."
+        self.assertIsNone(question_structure_rejection("Что происходит с дробью после домножения на √(1+x)+1?", task, student))
+        self.assertIsNone(question_structure_rejection("Что получается в числителе: sqrt(1+x)−1?", task))
+        self.assertEqual(question_structure_rejection("Что получается в числителе: sqrt(1+0)−1?", task),
+                         "notation_not_in_source")
+        self.assertEqual(question_structure_rejection("Подставь ноль и запиши результат", task),
+                         "question_shape")
+
+    def test_plan_and_hint_count_are_persisted_privately(self):
+        before = self.store.get(self.session["id"]).learning_plan
+        self.model.responses = [{"question": "Чему равен корень из единицы?"}, {"safe": True, "reason": "ok"}]
+        state = self.send("Можно проще", hint=True)
+        restored = self.store.get(state["id"])
+        self.assertEqual(restored.learning_plan, before)
+        self.assertEqual(restored.hint_count, 1)
+        self.assertEqual(self.model.calls[0][1]["learning_plan"], before)
+        self.assertNotIn("learning_plan", state)
+        self.assertNotIn("hint_count", state)
+
+    def test_generic_candidate_gets_one_repair(self):
+        candidate = "Чему равен корень из единицы?"
+        self.model.responses = [
+            assessment(), {"question": "Что ты думаешь?"}, {"question": candidate},
+            {"safe": True, "reason": "ok"},
+        ]
+        result = self.send()
+        self.assertEqual(result["messages"][-1]["content"], candidate)
+        self.assertEqual(self.model.calls[2][1]["repair_reason"], "generic")
+
+    def test_audit_rejects_contextual_misalignment_before_repair(self):
+        candidate = "Чему равен корень из единицы?"
+        self.model.responses = [
+            {"question": "Как обосновать допустимость сокращения переменной?"},
+            {"safe": False, "reason": "misaligned"},
+            {"question": candidate}, {"safe": True, "reason": "ok"},
+        ]
+        result = self.send("Не знаю", hint=True)
+        self.assertEqual(result["messages"][-1]["content"], candidate)
+        self.assertEqual(self.model.calls[2][1]["repair_reason"], "misaligned")
+
+    def test_repeated_repair_uses_a_fresh_task_specific_fallback(self):
+        opening = self.session["messages"][0]["content"]
+        self.model.responses = [assessment(), {"question": opening}, {"question": opening}]
+        first = self.send("Не знаю")["messages"][-1]["content"]
+        self.model.responses = [assessment(), ProviderFormatError("invalid")]
+        second = self.send("Всё ещё не знаю")["messages"][-1]["content"]
+        self.assertEqual(len({opening, first, second}), 3)
+        self.assertTrue(all(question_is_structurally_safe(question) for question in (first, second)))
+
+    def test_hint_rejects_rephrased_substitution_question(self):
+        self.model_turn(question="Чему равен числитель при подстановке нуля вместо x?")
+        self.send()
+        replacement = "Чему равен корень из единицы?"
+        self.model.responses = [
+            {"question": "Чему равен числитель, если вместо x подставить ноль?"},
+            {"question": replacement}, {"safe": True, "reason": "ok"},
+        ]
+        result = self.send("Не знаю", hint=True)
+        self.assertEqual(result["messages"][-1]["content"], replacement)
+        self.assertEqual(self.model.calls[-2][1]["repair_reason"], "repeat")
+
+    def test_partial_step_keeps_difficulty_and_records_evidence(self):
+        self.model_turn(assessment(quality="partial", demonstrated_step="Заметил общий множитель"))
+        result = self.send()
+        self.assertEqual(result["difficulty"], 2)
+        self.assertEqual(result["completed_steps_count"], 1)
 
     def test_equation_leak_is_replaced_without_display(self):
-        self.model.responses = [assessment(), {"question": "Разве ответ не равен 1/2?"}]
+        self.model.responses = [
+            assessment(), {"question": "Разве ответ не равен 1/2?"}, ProviderFormatError("invalid repair"),
+        ]
         result = self.send()
         self.assertNotIn("1/2", result["messages"][-1]["content"])
-        self.assertEqual(len(self.model.calls), 2)
+        self.assertEqual(len(self.model.calls), 3)
+        self.assertNotIn(prompts.AUDIT, [call[0] for call in self.model.calls])
 
     def test_semantic_answer_inside_question_is_blocked_by_audit(self):
-        self.model.responses = [assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": False}]
+        self.model.responses = [
+            assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": False, "reason": "leak"},
+            ProviderError("repair unavailable"),
+        ]
         result = self.send()
         self.assertNotIn("половина", result["messages"][-1]["content"])
 
     def test_malformed_assessment_does_not_complete(self):
-        self.model.responses = [{"is_final": "true"}, {"question": "Как ты обоснуешь свой вывод?"}, {"safe": True}]
+        self.model.responses = [{"is_final": "true"}, {"question": "Как ты обоснуешь свой вывод?"}, {"safe": True, "reason": "ok"}]
         self.assertEqual(self.send()["status"], "active")
+
+    def test_unhashable_quality_uses_unclear_assessment(self):
+        self.model_turn(assessment(quality=[]))
+        result = self.send()
+        self.assertEqual(result["status"], "active")
+        self.assertEqual(self.model.calls[1][1]["assessment"]["quality"], "unclear")
 
     def test_malformed_guide_falls_back(self):
         self.model.responses = [assessment(), ProviderFormatError("invalid")]
         self.assertTrue(question_is_structurally_safe(self.send()["messages"][-1]["content"]))
 
     def test_audit_string_true_is_not_boolean_approval(self):
-        self.model.responses = [assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": "true"}]
+        self.model.responses = [assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": "true", "reason": "ok"}]
         self.assertNotIn("половина", self.send()["messages"][-1]["content"])
 
     def test_invented_quote_cannot_complete(self):
@@ -118,8 +215,43 @@ class TutorTests(unittest.TestCase):
         text = "Мой итог следует из доказанного преобразования и проверки допустимости"
         evaluation = assessment(quality="correct", is_final=True, reasoning_valid=True,
                                 conclusion_quote="Мой итог", reasoning_quote="проверки допустимости")
-        self.model.responses = [evaluation, {"confirmed": False}, {"question": "Как ты обоснуешь переход к итоговому выводу?"}, {"safe": True}]
+        self.model.responses = [evaluation, {"confirmed": False}, {"question": "Как ты обоснуешь переход к итоговому выводу?"}, {"safe": True, "reason": "ok"}]
         self.assertEqual(self.send(text)["status"], "active")
+
+    def test_exact_evidence_reaches_examiner_despite_inconsistent_final_flag(self):
+        text = "Разложил числитель, затем обосновал сокращение и вычислил предел."
+        evaluation = assessment(
+            quality="correct", is_final=False, reasoning_valid=True,
+            conclusion_quote="вычислил предел", reasoning_quote="обосновал сокращение",
+        )
+        self.model.responses = [evaluation, {"confirmed": False}, {"question": "Как ты обоснуешь свой вывод?"},
+                                {"safe": True, "reason": "ok"}]
+        result = self.send(text)
+        self.assertEqual(self.model.calls[1][0], prompts.VERIFY_COMPLETION)
+        self.assertEqual(result["status"], "active")
+
+    def test_explicit_final_statement_survives_assess_quoting_prior_step(self):
+        previous = "Домножу числитель и знаменатель на сопряжённое выражение."
+        self.model_turn(question="Почему домножение сохраняет значение дроби?")
+        self.send(previous)
+        self.model.responses = [assessment(quality="correct", is_final=True, reasoning_valid=True,
+                                           conclusion_quote=previous, reasoning_quote=previous),
+                                {"confirmed": True}]
+        result = self.send("В проколотой окрестности можно сократить общий множитель, поэтому предел равен 1/2.")
+        self.assertEqual(result["status"], "completed")
+
+    def test_partial_classification_routes_a_worked_conclusion_to_examiner(self):
+        text = ("По первому замечательному пределу нормированный синус стремится к единице, "
+                "косинус непрерывен, значит предел равен двум.")
+        self.model.responses = [
+            assessment(quality="partial", reasoning_valid=True),
+            {"confirmed": False},
+            {"question": "Как ты обоснуешь применение замечательного предела?"},
+            {"safe": True, "reason": "ok"},
+        ]
+        result = self.send(text)
+        self.assertEqual(self.model.calls[1][0], prompts.VERIFY_COMPLETION)
+        self.assertEqual(result["status"], "active")
 
     def test_student_evidence_and_independent_verification_complete(self):
         text = "Мой итог следует из доказанного преобразования и проверки допустимости"

@@ -4,10 +4,11 @@ import io
 import json
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
-from app.config import Settings
+from app import prompts
+from app.config import DEFAULT_MODEL, Settings
 from app.gigachat import GigaChatClient, ProviderError, ProviderFormatError
 
 
@@ -40,6 +41,22 @@ class GigaChatTests(unittest.TestCase):
         self.assertEqual(oauth.get_header("Authorization"), "Basic test-key")
         self.assertIn(b"scope=GIGACHAT_API_PERS", oauth.data)
         self.assertEqual(calls[1].args[0].full_url, "https://api.giga.chat/v1/chat/completions")
+
+    def test_tutor_prompt_requests_strict_json_schema(self):
+        self.client._opener.open.side_effect = [self.token(), completion()]
+        self.client.complete_json(prompts.GUIDE, {"task": "условие"})
+        request = self.client._opener.open.call_args.args[0]
+        format_ = json.loads(request.data)["response_format"]
+        self.assertTrue(format_["strict"])
+        self.assertEqual(format_["type"], "json_schema")
+        self.assertEqual(format_["schema"]["required"], ["question"])
+        self.assertFalse(format_["schema"]["additionalProperties"])
+
+    def test_legacy_model_is_migrated_only_for_official_endpoint(self):
+        with patch("app.config.load_env"), patch.dict("os.environ", {"GIGACHAT_MODEL": "GigaChat"}, clear=True):
+            self.assertEqual(Settings.from_env().model, DEFAULT_MODEL)
+            with patch.dict("os.environ", {"GIGACHAT_BASE_URL": "https://proxy.example/v1"}):
+                self.assertEqual(Settings.from_env().model, "GigaChat")
 
     def test_unauthorized_completion_refreshes_token_only_once(self):
         self.client._opener.open.side_effect = [self.token(), HTTPError("mock", 401, "Unauthorized", {}, None), self.token(), completion()]

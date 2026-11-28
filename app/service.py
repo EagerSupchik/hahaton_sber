@@ -4,13 +4,17 @@ import hashlib
 import json
 import threading
 from dataclasses import asdict
-from typing import Protocol
+from typing import Callable, Protocol
 from uuid import uuid4
 
 from app import prompts
-from app.gigachat import ProviderFormatError
+from app.gigachat import ProviderError, ProviderFormatError
+from app.learning_plan import make_plan
 from app.models import Assessment, Message, Session
-from app.pedagogy import asks_for_answer, question_is_structurally_safe, safe_fallback
+from app.pedagogy import (
+    asks_for_answer, is_generic_question, prepare_question, question_focus_key,
+    question_structure_rejection, safe_fallback,
+)
 from app.scenarios import SCENARIOS
 from app.store import Conflict, Store
 
@@ -19,10 +23,25 @@ class ModelClient(Protocol):
     def complete_json(self, system: str, context: dict) -> dict: ...
 
 
+AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
+REPAIR_INSTRUCTIONS = {
+    "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
+    "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
+    "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
+    "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
+    "notation_not_in_source": "Назови объект словами или процитируй обозначение из условия или шага студента.",
+    "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
+    "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
+    "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
+    "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
+}
+
+
 class TutorService:
-    def __init__(self, store: Store, client: ModelClient):
+    def __init__(self, store: Store, client: ModelClient, *, observe: Callable[[dict], None] | None = None):
         self.store = store
         self.client = client
+        self._observe = observe
         # Fixed lock stripes avoid retaining a lock for every historical session.
         self._locks = [threading.Lock() for _ in range(64)]
 
@@ -36,26 +55,70 @@ class TutorService:
             task = scenario["task"]
         if not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
-        first = "Что требуется найти или обосновать в этой задаче и с какого наблюдения ты бы начал?"
+        first = safe_fallback(task, [])
         session = Session(id=str(uuid4()), task=task.strip(), scenario_id=scenario_id,
-                          messages=[Message("assistant", first)], last_question=first)
+                          messages=[Message("assistant", first)], last_question=first,
+                          learning_plan=make_plan(task), hint_count=0)
         self.store.create(session)
         return session.public()
 
-    def _question(self, context: dict, hint: bool) -> str:
+    def _record(self, stage: str, outcome: str, reason: str | None = None) -> None:
+        if self._observe is not None:
+            self._observe({"stage": stage, "outcome": outcome, "reason": reason})
+
+    def _candidate(self, context: dict) -> tuple[str | None, str]:
+        stage = "guide"
         try:
             generated = self.client.complete_json(prompts.GUIDE, context)
-            question = generated.get("question") if set(generated) == {"question"} else None
-            if question_is_structurally_safe(question):
-                audit = self.client.complete_json(prompts.AUDIT, {
-                    "task": context["task"], "student_history": context["history"],
-                    "student": context["student"], "candidate_question": question})
-                if set(audit) == {"safe"} and audit["safe"] is True:
-                    return question
+            raw = generated.get("question") if set(generated) == {"question"} else None
+            question = prepare_question(raw)
+            if question != raw:
+                self._record("structure", "normalized", "punctuation")
+            rejection = question_structure_rejection(question, context["task"], context["student"])
+            if rejection:
+                self._record("structure", "rejected", rejection)
+                return None, rejection
+            if is_generic_question(question):
+                self._record("pedagogy", "rejected", "generic")
+                return None, "generic"
+            focus = question_focus_key(question)
+            if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
+                self._record("pedagogy", "rejected", "repeat")
+                return None, "repeat"
+
+            stage = "audit"
+            audit = self.client.complete_json(prompts.AUDIT, {
+                "task": context["task"], "student_history": context["history"],
+                "student": context["student"], "candidate_question": question,
+                "last_question": context["last_question"], "hint": context["hint"],
+            })
+            if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
+                if audit["safe"] is True and audit["reason"] == "ok":
+                    self._record("audit", "accepted", "ok")
+                    return question, "ok"
+                if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
+                    self._record("audit", "rejected", audit["reason"])
+                    return None, audit["reason"]
         except ProviderFormatError:
-            # Never display malformed model output; use an answer-free question.
             pass
-        return safe_fallback(hint)
+        self._record(stage, "invalid", "invalid_format")
+        return None, "invalid_format"
+
+    def _question(self, context: dict) -> str:
+        question, reason = self._candidate(context)
+        if question is None and reason in REPAIR_INSTRUCTIONS:
+            self._record("repair", "attempted", reason)
+            repair_context = {**context, "repair_reason": reason, "repair_instruction": REPAIR_INSTRUCTIONS[reason]}
+            try:
+                question, reason = self._candidate(repair_context)
+            except ProviderError:
+                self._record("repair", "invalid", "provider_error")
+                reason = "repair_provider_error"
+        if question is not None:
+            self._record("reply", "generated")
+            return question
+        self._record("reply", "fallback", reason)
+        return safe_fallback(context["task"], context["recent_questions"], context["student"], hint=context["hint"])
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
@@ -76,48 +139,61 @@ class TutorService:
                 raise Conflict("Занятие завершено; начните новое")
             if session.turn_count >= 100:
                 raise Conflict("Достигнут лимит занятия; начните новую сессию")
-            context = {"task": session.task, "student": text,
-                       "history": [asdict(message) for message in session.messages[-24:]],
+            recent = session.messages[-24:]
+            recent_questions = [message.content for message in recent if message.role == "assistant"]
+            if session.learning_plan is None:
+                session.learning_plan = make_plan(session.task)
+            context = {"task": session.task, "student": text, "last_question": session.last_question,
+                       "history": [asdict(message) for message in recent], "recent_questions": recent_questions,
+                       "learning_plan": session.learning_plan,
                        "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                        "difficulty": session.difficulty, "hint": hint}
             if asks_for_answer(text):
-                question = "Какой свой шаг ты можешь предложить, чтобы мы продолжили разбирать задачу вместе?"
+                self._record("reply", "direct_redirect")
+                question = safe_fallback(session.task, recent_questions)
             elif hint:
+                if session.hint_count is not None:
+                    session.hint_count += 1
                 session.difficulty = max(1, session.difficulty - 1)
                 context["difficulty"] = session.difficulty
-                question = self._question(context, hint=True)
+                question = self._question(context)
             else:
                 try:
                     assessment = Assessment.parse(self.client.complete_json(prompts.ASSESS, context))
+                    self._record("assessment", assessment.quality)
                 except (ValueError, ProviderFormatError):
+                    self._record("assessment", "invalid", "invalid_format")
                     assessment = Assessment("unclear", "", "", False, False, "", "")
                 if assessment.quality == "correct":
                     session.difficulty = min(3, session.difficulty + 1)
-                    if assessment.demonstrated_step and assessment.demonstrated_step not in session.completed_steps:
-                        session.completed_steps.append(assessment.demonstrated_step)
-                elif assessment.quality in {"incorrect", "unclear", "partial"}:
+                elif assessment.quality in {"incorrect", "unclear"}:
                     session.difficulty = max(1, session.difficulty - 1)
+                if assessment.quality in {"correct", "partial"} and assessment.demonstrated_step:
+                    if assessment.demonstrated_step not in session.completed_steps:
+                        session.completed_steps.append(assessment.demonstrated_step)
                 if assessment.misconception:
                     session.mistakes.append(assessment.misconception)
                 student_history = [message.content for message in session.messages if message.role == "user"] + [text]
-                # Quote checks bind completion to actual student evidence, never model prose.
-                eligible = (assessment.quality == "correct" and assessment.is_final and assessment.reasoning_valid
-                            and bool(assessment.conclusion_quote.strip()) and assessment.conclusion_quote in text
-                            and len(assessment.reasoning_quote.strip()) >= 8
-                            and any(assessment.reasoning_quote in message for message in student_history))
+                # Bind completion to student evidence. An explicit conclusion in the
+                # latest message can reach VERIFY even if ASSESS quoted an earlier step.
+                eligible = assessment.should_verify(text, student_history)
                 confirmed = False
                 if eligible:
                     try:
-                        verdict = self.client.complete_json(prompts.VERIFY_COMPLETION, {"task": session.task, "student_history": student_history})
+                        verdict = self.client.complete_json(prompts.VERIFY_COMPLETION, {
+                            "task": session.task, "student_history": student_history,
+                            "tutor_history": [message.content for message in session.messages if message.role == "assistant"],
+                        })
                         confirmed = set(verdict) == {"confirmed"} and verdict["confirmed"] is True
                     except ProviderFormatError:
                         pass
                 if confirmed:
                     session.status = "completed"
                     question = "Как бы ты объяснил ход своего решения другому студенту?"
+                    self._record("reply", "completed")
                 else:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
-                    question = self._question(context, hint=False)
+                    question = self._question(context)
             session.messages.extend([Message("user", text), Message("assistant", question)])
             session.last_question = question
             session.turn_count += 1

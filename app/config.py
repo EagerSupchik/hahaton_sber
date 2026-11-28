@@ -6,6 +6,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
+DEFAULT_MODEL = "GigaChat-3-Pro"
+DEFAULT_BASE_URL = "https://api.giga.chat/v1"
+
+
 def load_env(path: str = ".env") -> None:
     """Read simple KEY=VALUE lines without executing shell expressions."""
     source = Path(path)
@@ -24,8 +28,8 @@ def load_env(path: str = ".env") -> None:
 class Settings:
     credentials: str = field(default="", repr=False)
     scope: str = "GIGACHAT_API_PERS"
-    model: str = "GigaChat"
-    base_url: str = "https://api.giga.chat/v1"
+    model: str = DEFAULT_MODEL
+    base_url: str = DEFAULT_BASE_URL
     auth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
     ca_bundle: str | None = None
     timeout: float = 25
@@ -46,11 +50,16 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         load_env()
+        base_url = os.getenv("GIGACHAT_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+        model = os.getenv("GIGACHAT_MODEL", DEFAULT_MODEL)
+        if base_url == DEFAULT_BASE_URL and model == "GigaChat":
+            # Migrate .env files copied from the original example.
+            model = DEFAULT_MODEL
         return cls(
             credentials=os.getenv("GIGACHAT_CREDENTIALS", "").strip(),
             scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
-            model=os.getenv("GIGACHAT_MODEL", "GigaChat"),
-            base_url=os.getenv("GIGACHAT_BASE_URL", "https://api.giga.chat/v1").rstrip("/"),
+            model=model,
+            base_url=base_url,
             auth_url=os.getenv("GIGACHAT_AUTH_URL", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"),
             ca_bundle=os.getenv("GIGACHAT_CA_BUNDLE") or None,
             timeout=float(os.getenv("GIGACHAT_TIMEOUT", "25")),
