@@ -1,0 +1,61 @@
+"""Configuration has no network side effects and never prints credentials."""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+def load_env(path: str = ".env") -> None:
+    """Read simple KEY=VALUE lines without executing shell expressions."""
+    source = Path(path)
+    if not source.is_file():
+        return
+    for line in source.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if separator and key.strip().replace("_", "").isalnum():
+            os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    credentials: str = field(default="", repr=False)
+    scope: str = "GIGACHAT_API_PERS"
+    model: str = "GigaChat"
+    base_url: str = "https://api.giga.chat/v1"
+    auth_url: str = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+    ca_bundle: str | None = None
+    timeout: float = 25
+    db_path: str = "data/tutor.sqlite3"
+    host: str = "127.0.0.1"
+    port: int = 8000
+
+    def __post_init__(self) -> None:
+        for url in (self.base_url, self.auth_url):
+            parsed = urlparse(url)
+            if parsed.scheme != "https" or not parsed.netloc or parsed.username:
+                raise ValueError("GigaChat URLs must use HTTPS without embedded credentials")
+        if not 1 <= self.timeout <= 120:
+            raise ValueError("GIGACHAT_TIMEOUT must be between 1 and 120 seconds")
+        if self.host not in {"127.0.0.1", "localhost"}:
+            raise ValueError("This prototype binds to localhost only")
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_env()
+        return cls(
+            credentials=os.getenv("GIGACHAT_CREDENTIALS", "").strip(),
+            scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
+            model=os.getenv("GIGACHAT_MODEL", "GigaChat"),
+            base_url=os.getenv("GIGACHAT_BASE_URL", "https://api.giga.chat/v1").rstrip("/"),
+            auth_url=os.getenv("GIGACHAT_AUTH_URL", "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"),
+            ca_bundle=os.getenv("GIGACHAT_CA_BUNDLE") or None,
+            timeout=float(os.getenv("GIGACHAT_TIMEOUT", "25")),
+            db_path=os.getenv("TUTOR_DB", "data/tutor.sqlite3"),
+            host=os.getenv("TUTOR_HOST", "127.0.0.1"),
+            port=int(os.getenv("TUTOR_PORT", "8000")),
+        )
+

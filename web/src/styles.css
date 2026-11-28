@@ -1,0 +1,102 @@
+:root { font-family: Arial, Helvetica, sans-serif; color: #19231a; background: #faf8f1; font-synthesis: none; --green: #194526; --cream: #faf8f1; --muted: #797265; --line: #ddd9cd; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; -webkit-font-smoothing: antialiased; }
+button, textarea { font: inherit; }
+button { cursor: pointer; transition: background-color .15s ease; }
+button:disabled { cursor: default; opacity: .55; }
+button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 3px solid #668e51; outline-offset: 4px; }
+.workspace { display: grid; grid-template-columns: 296px minmax(0, 1fr); min-height: 100dvh; }
+.sidebar { display: flex; flex-direction: column; padding: 27px 28px; border-right: 1px solid #efede5; background: #f8f6ef; }
+.wordmark { font-family: Georgia, 'Times New Roman', serif; font-size: 64px; line-height: 1.1; font-weight: bold; color: var(--green); text-decoration: none; letter-spacing: -3px; }
+.primary { background: var(--green); color: #fffdf7; border: 1px solid var(--green); border-radius: 12px; padding: 15px 20px; font-size: 17px; font-weight: 600; }
+.primary:hover:not(:disabled) { background: #10331c; }
+.new-session { width: 100%; margin: 35px 0 39px; font-weight: 400; font-size: 18px; }
+.nav-label { font-size: 12px; color: var(--muted); margin: 0 12px 12px; }
+.session-link { display: block; text-align: left; border: 0; background: transparent; border-radius: 10px; width: 100%; padding: 14px 12px; color: #293326; margin-bottom: 8px; }
+.session-link:hover, .session-link.selected { background: #efeee5; }
+.session-link span { display: block; font-family: Georgia, serif; font-size: 17px; line-height: 1.35; font-weight: bold; }
+.session-link small { display: block; font-size: 13px; line-height: 1.5; color: var(--muted); margin-top: 5px; }
+.sidebar-note { margin: auto 12px 6px; padding-top: 40px; font-size: 13px; color: var(--muted); line-height: 1.7; }
+.lesson { padding: 29px 36px 24px 40px; display: flex; flex-direction: column; height: 100dvh; min-width: 0; }
+.lesson-header { flex: 0 0 auto; }
+.lesson-status { color: var(--green); margin: 3px 0 27px; font-family: Georgia, serif; font-size: 19px; }
+h1 { color: var(--green); font-family: Georgia, 'Times New Roman', serif; font-size: clamp(32px, 3.6vw, 52px); letter-spacing: -1.5px; line-height: 1.12; margin: 0 0 28px; }
+.task-intro { margin: 0 0 12px; font-size: 18px; }
+math { font-family: 'Cambria Math', 'STIX Two Math', serif; font-size: 32px; text-align: left; margin: 0; width: fit-content; min-height: 78px; }
+.task-constraint { font-size: 13px; color: var(--muted); margin: 10px 0 24px; }
+.custom-statement { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow: auto; font-size: 17px; line-height: 1.6; margin-bottom: 24px; }
+.conversation { flex: 1 1 auto; overflow-y: auto; min-height: 120px; padding-right: 4px; scrollbar-color: #c8ccbc transparent; }
+.message { display: flex; gap: 21px; border-radius: 23px; padding: 19px 23px; margin-bottom: 26px; background: #edefe2; }
+.message.user { background: #f2efe6; }
+.avatar { display: grid; place-items: center; flex-shrink: 0; border-radius: 50%; width: 46px; height: 46px; background: var(--green); color: white; font: 26px Georgia, serif; }
+.user .avatar { color: #24341f; background: #dce1cc; }
+.message-content { min-width: 0; }
+.message h2 { font-family: Georgia, serif; font-size: 20px; line-height: 1.3; margin: 0 0 6px; }
+.message h2 span { font-weight: 400; }
+.message p { font-size: 18px; line-height: 1.55; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 68ch; }
+.thinking { font-size: 14px; color: var(--muted); padding: 0 22px 18px; }
+.composer-area { flex: 0 0 auto; padding-top: 25px; }
+.composer { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 25px; }
+textarea { display: block; width: 100%; min-height: 118px; padding: 16px 19px; font-size: 18px; line-height: 1.5; background: #fdfbf6; color: #19231a; border: 1px solid #b5b1a2; border-radius: 11px; resize: vertical; max-height: 210px; }
+textarea::placeholder { color: #7c7a72; }
+.composer-actions { display: flex; flex-direction: column; gap: 13px; }
+.composer-actions .primary { font-family: Georgia, serif; font-size: 22px; padding: 13px 20px; }
+.secondary { background: transparent; color: var(--green); border: 1px solid var(--green); border-radius: 11px; padding: 13px 12px; font-size: 16px; }
+.secondary:hover:not(:disabled) { background: #edf0e4; }
+.composer-note { display: flex; justify-content: space-between; gap: 8px; margin: 13px 1px 0; font-size: 12px; color: var(--muted); }
+.error { background: #f8eae0; color: #833e24; border-radius: 10px; padding: 12px 16px; margin-bottom: 14px; font-size: 14px; }
+.error p { margin: 0 0 6px; }
+.error button { border: 0; background: transparent; color: inherit; text-decoration: underline; padding: 3px 0; }
+.completion { display: flex; gap: 20px; align-items: center; justify-content: space-between; padding: 14px 0; color: var(--green); }
+.completion p { font-family: Georgia, serif; font-size: 19px; line-height: 1.5; }
+.completion button { flex-shrink: 0; }
+dialog { border: 1px solid var(--line); background: var(--cream); color: #19231a; border-radius: 22px; padding: 28px; width: min(560px, calc(100vw - 32px)); max-height: 85dvh; }
+dialog::backdrop { background: #14251b70; }
+.dialog-heading { display: flex; justify-content: space-between; align-items: center; gap: 15px; }
+.dialog-heading h2 { font-family: Georgia, serif; font-size: 30px; color: var(--green); margin: 0; }
+.text-button { border: 0; background: transparent; color: var(--muted); padding: 8px; }
+.task-list { margin: 20px 0 28px; border-top: 1px solid var(--line); }
+.task-list button { width: 100%; display: flex; text-align: left; justify-content: space-between; gap: 16px; padding: 18px 0; border: 0; border-bottom: 1px solid var(--line); color: var(--green); background: transparent; }
+.task-list button:hover { background: #efeee5; }
+.task-list small { color: var(--muted); }
+dialog label { display: block; margin-bottom: 10px; font-size: 14px; }
+dialog textarea { font-size: 16px; margin-bottom: 16px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (min-width: 1650px) { .lesson { padding-right: max(40px, calc((100vw - 1500px) / 2)); } }
+@media (max-width: 1050px) {
+  .workspace { grid-template-columns: 230px minmax(0, 1fr); }
+  .sidebar { padding: 25px 18px; }
+  .lesson { padding: 26px 24px 18px; }
+  .composer { grid-template-columns: minmax(0, 1fr) 190px; gap: 16px; }
+  .message { padding: 17px; gap: 15px; }
+  .message p { font-size: 16px; }
+  .composer-note span { display: none; }
+}
+@media (max-width: 700px) {
+  .workspace { display: flex; flex-direction: column; min-height: 100dvh; }
+  .sidebar { flex-direction: row; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 20px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .wordmark { font-size: 40px; letter-spacing: -2px; }
+  .new-session { width: auto; margin: 0; font-size: 14px; padding: 11px 16px; }
+  .sidebar nav, .sidebar-note { display: none; }
+  .lesson { padding: 22px 18px 16px; height: calc(100dvh - 74px); }
+  .lesson-status { font-size: 15px; margin: 0 0 17px; }
+  h1 { font-size: 32px; margin-bottom: 18px; letter-spacing: -.7px; }
+  .task-intro { font-size: 15px; }
+  math { font-size: 27px; min-height: 65px; }
+  .task-constraint { font-size: 11px; margin-bottom: 20px; }
+  .message { padding: 14px; gap: 12px; border-radius: 17px; margin-bottom: 16px; }
+  .avatar { width: 34px; height: 34px; font-size: 21px; }
+  .message h2 { font-size: 17px; }
+  .message p { font-size: 15px; }
+  .composer-area { padding-top: 15px; }
+  .composer { display: flex; flex-direction: column; gap: 10px; }
+  textarea { min-height: 88px; max-height: 140px; font-size: 16px; }
+  .composer-actions { flex-direction: row; gap: 10px; }
+  .composer-actions button { flex: 1; padding: 11px 8px; }
+  .composer-actions .primary { font-size: 17px; }
+  .secondary { font-size: 12px; }
+  .composer-note { font-size: 10px; }
+  .completion { flex-direction: column; align-items: stretch; gap: 8px; }
+  .completion p { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }

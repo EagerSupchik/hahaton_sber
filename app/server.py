@@ -1,0 +1,177 @@
+"""Local HTTP API and built Web UI, using only the Python standard library."""
+
+import json
+import logging
+import mimetypes
+import threading
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+from uuid import UUID
+
+from app.config import Settings
+from app.gigachat import GigaChatClient, ProviderError
+from app.scenarios import SCENARIOS
+from app.service import TutorService
+from app.store import Conflict, NotFound, Store
+
+LOGGER = logging.getLogger(__name__)
+WEB_ROOT = Path(__file__).resolve().parents[1] / "web" / "dist" / "client"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def __init__(self, *args, service: TutorService, slots: threading.BoundedSemaphore, **kwargs):
+        self.service = service
+        self.slots = slots
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, format, *args):
+        # Do not log session IDs, messages, keys, or provider response bodies.
+        LOGGER.info("HTTP request completed")
+
+    def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, status: int, data: dict | list) -> None:
+        self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    def _trusted_request(self) -> bool:
+        host = self.headers.get("Host", "")
+        try:
+            hostname = urlparse("//" + host).hostname
+        except ValueError:
+            return False
+        if hostname not in {"127.0.0.1", "localhost", "terminal.local"}:
+            return False
+        origin = self.headers.get("Origin")
+        # Vite proxies /api with the original Host and Origin headers.
+        return not origin or origin == "http://" + host
+
+    @staticmethod
+    def _session_id(path: str, suffix: str = "") -> str:
+        value = path.removeprefix("/api/sessions/")
+        if suffix:
+            if not value.endswith(suffix):
+                raise NotFound("Маршрут не найден")
+            value = value[:-len(suffix)]
+        try:
+            return str(UUID(value))
+        except ValueError:
+            raise NotFound("Занятие не найдено") from None
+
+    def do_GET(self):
+        if not self._trusted_request():
+            self._json(403, {"error": "Недопустимый источник запроса"})
+            return
+        path = urlparse(self.path).path
+        try:
+            if path == "/api/health":
+                # Process liveness only; deliberately no GigaChat connection check.
+                self._json(200, {"status": "ok"})
+            elif path == "/api/scenarios":
+                self._json(200, SCENARIOS)
+            elif path.startswith("/api/sessions/"):
+                self._json(200, self.service.store.get(self._session_id(path)).public())
+            elif path.startswith("/api/"):
+                raise NotFound("Маршрут не найден")
+            else:
+                self._static(path)
+        except NotFound as error:
+            self._json(404, {"error": str(error)})
+
+    def _static(self, path: str) -> None:
+        relative = unquote(path).lstrip("/") or "index.html"
+        target = (WEB_ROOT / relative).resolve()
+        if not target.is_relative_to(WEB_ROOT.resolve()) or not target.is_file():
+            if path == "/" and not (WEB_ROOT / "index.html").exists():
+                self._send(503, "Сначала соберите Web UI: cd web && npm install && npm run build".encode("utf-8"), "text/plain; charset=utf-8")
+                return
+            raise NotFound("Файл не найден")
+        content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if target.suffix in {".js", ".mjs"}:
+            content_type = "text/javascript"
+        if content_type.startswith("text/"):
+            content_type += "; charset=utf-8"
+        self._send(200, target.read_bytes(), content_type)
+
+    def do_POST(self):
+        if not self._trusted_request():
+            self._json(403, {"error": "Недопустимый источник запроса"})
+            return
+        if not self.slots.acquire(blocking=False):
+            self._json(429, {"error": "Сервер занят; повторите чуть позже"})
+            return
+        try:
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                self._json(415, {"error": "Ожидается application/json"})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 32768:
+                self._json(413, {"error": "Пустой или слишком большой запрос"})
+                return
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("Ожидается JSON-объект")
+            path = urlparse(self.path).path
+            if path == "/api/sessions":
+                if set(data) - {"scenario_id", "task"}:
+                    raise ValueError("Неизвестные поля запроса")
+                for value in data.values():
+                    if not isinstance(value, str):
+                        raise ValueError("Ожидается строка")
+                self._json(201, self.service.create(**data))
+            elif path.startswith("/api/sessions/") and path.endswith("/messages"):
+                if set(data) - {"text", "request_id", "expected_version", "hint"}:
+                    raise ValueError("Неизвестные поля запроса")
+                if not {"text", "request_id", "expected_version"} <= set(data):
+                    raise ValueError("Не хватает обязательных полей")
+                self._json(200, self.service.reply(self._session_id(path, "/messages"), **data))
+            else:
+                raise NotFound("Маршрут не найден")
+        except (ValueError, UnicodeDecodeError):
+            self._json(400, {"error": "Проверьте формат и поля запроса"})
+        except NotFound as error:
+            self._json(404, {"error": str(error)})
+        except Conflict as error:
+            self._json(409, {"error": str(error)})
+        except ProviderError as error:
+            self._json(503, {"error": str(error)})
+        except Exception:
+            LOGGER.error("Unhandled request failure (details omitted)")
+            self._json(500, {"error": "Не удалось сохранить сообщение; попробуйте повторить"})
+        finally:
+            self.slots.release()
+
+
+def make_server(settings: Settings, service: TutorService | None = None) -> ThreadingHTTPServer:
+    if service is None:
+        service = TutorService(Store(settings.db_path), GigaChatClient(settings))
+    handler = partial(Handler, service=service, slots=threading.BoundedSemaphore(8))
+    server = ThreadingHTTPServer((settings.host, settings.port), handler)
+    server.daemon_threads = True
+    return server
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+    settings = Settings.from_env()
+    with make_server(settings) as server:
+        print(f"Шаг: http://{settings.host}:{settings.port} (GigaChat вызывается только при сообщении студента)")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
+
