@@ -53,3 +53,13 @@ python3 -B -m evaluation.assessment_live data/ai-evaluation/assessment-smoke/run
 ```
 
 Локальный повтор фильтра выводит причину и решение на каждого кандидата из группы отказов AI-02. Допуск к AUDIT не равен одобрению вопроса. В проверочной история готовности синтетическая, а математическое оценивание последнего доказательства выполняется через живой GigaChat. Программные проверки, LLM-вердикты и поле экспертной разметки хранятся отдельно.
+
+## AI-04. Учебная траектория
+
+```bash
+python3 -B -m evaluation.topic_evaluation --split dev --output data/ai-evaluation/ai04-dev.json
+python3 -B -m evaluation.topic_evaluation --split test --output data/ai-evaluation/ai04-test.json
+python3 -B -m evaluation.topic_evaluation --quick --live --judge --output data/ai-evaluation/ai04-live.json
+```
+
+Без `--live` прогон проверяет распознавание, запуск, исходную диагностику и локально выполнимые переходы. Быстрый живой набор включает одну полную траекторию до оценённой работы. Студенческие доказательства строятся для сгенерированных условий отдельно от эталонного поля сервера. Отдельно сохраняются автопроверки, отзывы LLM и поле ручной разметки.
