@@ -9,16 +9,17 @@ from uuid import uuid4
 
 from app import prompts
 from app.assessment_grading import radical_result_mismatch
+from app.dialogue_security import clean_context, contains_control, is_extraction_request, is_off_topic, task_for_model
 from app.gigachat import ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
 from app.pedagogy import (
-    asks_for_answer, is_generic_question, prepare_question, question_focus_key,
-    question_structure_rejection,
+    explanation_structure_rejection, is_generic_question, prepare_question,
+    question_focus_key, question_structure_rejection, reply_parts,
 )
 from app.scenarios import SCENARIOS
-from app.scaffolding import asks_for_simplification
+from app.scaffolding import asks_for_simplification, dialogue_intent
 from app.store import Conflict, Store
 
 
@@ -38,7 +39,16 @@ REPAIR_INSTRUCTIONS = {
     "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
     "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
     "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
+    "explanation_shape": "Напиши пояснение простыми словами отдельными предложениями.",
+    "explanation_notation": "Опиши цель словами, без чисел и вычислений.",
+    "explanation_step": "Поясни смысл вопроса без готового преобразования или результата.",
+    "explanation_required": "Сначала кратко поясни смысл вопроса или дай обратную связь по шагу.",
+    "leading_result": "Задай открытый вопрос без варианта итогового ответа.",
 }
+EXPLANATION_INTENTS = {"clarify", "purpose", "feedback"}
+RETURN_TO_TASK = "Давай вернёмся к нашей задаче."
+HELP_BEFORE_PREREQUISITE = 3
+MAX_PREREQUISITE_QUESTIONS = 3
 
 
 class TutorService:
@@ -67,9 +77,10 @@ class TutorService:
             task = ""
         elif not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
+        model_task = task_for_model(task)
         session = Session(id=_session_id or str(uuid4()), task=task.strip(), scenario_id=scenario_id,
                           difficulty=difficulty,
-                          learning_plan=make_plan(task) if task else None, hint_count=0,
+                          learning_plan=make_plan(model_task) if model_task else None, hint_count=0,
                           choosing_subtopic=choose_subtopic, task_display=display)
         if workspace is None:
             self.store.create(session)
@@ -85,28 +96,48 @@ class TutorService:
         stage = "guide"
         try:
             generated = self.client.complete_json(prompts.GUIDE, context)
-            raw = generated.get("question") if set(generated) == {"question"} else None
-            question = prepare_question(raw)
+            if set(generated) not in ({"question"}, {"explanation", "question"}) or any(
+                not isinstance(value, str) for value in generated.values()
+            ):
+                raise ProviderFormatError("Некорректные поля ответа тьютора")
+            intent = context["dialogue_intent"]
+            explanation = generated.get("explanation", "").strip(" ")
+            raw = generated["question"].strip(" ")
+            question = prepare_question(raw) if raw else ""
             if question != raw:
                 self._record("structure", "normalized", "format")
             review = (context.get("study_context") or {}).get("assessment_submission", "")
             sources = context["student"] + "\n" + review
-            rejection = question_structure_rejection(question, context["task"], sources)
+            rejection = explanation_structure_rejection(explanation) if explanation else None
+            if rejection and intent == "practice" and question:
+                self._record("structure", "discarded_explanation", rejection)
+                explanation, rejection = "", None
+            if not rejection and not explanation and intent in EXPLANATION_INTENTS | {"check_attempt", "simplify"}:
+                rejection = "explanation_required"
+            if not rejection and (question or intent != "clarify"):
+                rejection = question_structure_rejection(question, context["task"], sources)
             if rejection:
                 self._record("structure", "rejected", rejection)
                 return None, rejection
-            if is_generic_question(question):
+            if question and is_generic_question(question):
                 self._record("pedagogy", "rejected", "generic")
                 return None, "generic"
-            focus = question_focus_key(question)
-            if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
+            focus = question_focus_key(question) if question else None
+            explaining_current = intent in {"clarify", "purpose"} and focus == question_focus_key(context["last_question"])
+            if focus and not explaining_current and any(
+                focus == question_focus_key(previous) for previous in context["recent_questions"]
+            ):
                 self._record("pedagogy", "rejected", "repeat")
                 return None, "repeat"
 
+            reply = " ".join(part for part in (explanation, question) if part)
+            if contains_control(reply) or is_off_topic(reply):
+                self._record("structure", "rejected", "policy")
+                return None, "policy"
             stage = "audit"
             audit = self.client.complete_json(prompts.AUDIT, {
-                "task": context["task"], "student_history": context["history"],
-                "student": context["student"], "candidate_question": question,
+                "task": context["task"], "student_history": context["history"], "student": context["student"],
+                "candidate_reply": reply, "dialogue_intent": intent, "prior_tutor_replies": context["prior_tutor_replies"],
                 "last_question": context["last_question"], "hint": context["hint"],
                 "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
                 "scaffold_depth": context.get("scaffold_depth"), "recent_questions": context["recent_questions"],
@@ -115,7 +146,7 @@ class TutorService:
             if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
                 if audit["safe"] is True and audit["reason"] == "ok":
                     self._record("audit", "accepted", "ok")
-                    return question, "ok"
+                    return reply, "ok"
                 if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
                     self._record("audit", "rejected", audit["reason"])
                     return None, audit["reason"]
@@ -124,7 +155,7 @@ class TutorService:
         self._record(stage, "invalid", "invalid_format")
         return None, "invalid_format"
 
-    def _question(self, context: dict) -> str:
+    def _audited_reply(self, context: dict) -> str:
         question, reason = self._candidate(context)
         if question is None:
             self._record("repair", "attempted", reason)
@@ -138,19 +169,38 @@ class TutorService:
         raise ProviderFormatError("Модель не смогла подготовить проверенный вопрос. Попробуй отправить сообщение ещё раз.")
 
     @staticmethod
-    def _context(session, text, hint, study_context):
-        recent = [message for message in session.messages if message.role in {"user", "assistant"}][-24:]
+    def _learning_history(session):
+        return [message for message in session.messages if message.role in {"user", "assistant"}
+                and not (contains_control(message.content) or is_extraction_request(message.content)
+                         or is_off_topic(message.content))]
+
+    def _context(self, session, text, hint, study_context):
+        history = self._learning_history(session)
+        task = task_for_model(session.task)
+        tutor_replies = [message.content for message in history if message.role == "assistant"][-32:]
         if session.learning_plan is None:
-            session.learning_plan = make_plan(session.task)
-        context = {"task": session.task, "student": text, "last_question": session.last_question,
-                   "history": [asdict(message) for message in recent],
-                   "recent_questions": [message.content for message in recent if message.role == "assistant"],
-                   "learning_plan": session.learning_plan,
-                   "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
-                   "difficulty": session.difficulty, "hint": hint}
-        if study_context:
+            session.learning_plan = make_plan(task)
+        context = {"task": task, "student": text, "last_question": clean_context(session.last_question),
+                   "history": [asdict(message) for message in history[-24:]],
+                   "recent_questions": [question for reply in tutor_replies[-12:] if (question := reply_parts(reply)[1])],
+                   "prior_tutor_replies": tutor_replies,
+                   "task_family": session.learning_plan["topic"],
+                   "forbidden_methods": session.learning_plan["forbidden_methods"],
+                   "mistakes": clean_context(session.mistakes[-12:]), "completed_steps": clean_context(session.completed_steps[-16:]),
+                   "difficulty": session.difficulty, "hint": hint, "dialogue_intent": "practice"}
+        if study_context := clean_context(study_context):
             context["study_context"] = study_context
         return context
+
+    def _save_notice(self, session, text, notice, request_id, fingerprint):
+        expected_version = session.version
+        session.messages.append(Message("action", text))
+        if notice:
+            session.messages.append(Message("notice", notice))
+        session.version += 1
+        response = session.public()
+        self.store.save_turn(session, expected_version, request_id, fingerprint, response)
+        return response
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False,
               study_context: dict | None = None, change_subtopic: bool = False, practice=None, route=None) -> dict:
@@ -171,18 +221,17 @@ class TutorService:
             session = self.store.get(session_id)
             if session.version != expected_version:
                 raise Conflict("Обновите занятие: версия сообщения устарела")
+            if contains_control(text) or is_off_topic(text):
+                self._record("reply", "context_return")
+                return self._save_notice(session, text, RETURN_TO_TASK, request_id, fingerprint)
             if route is not None and not hint:
                 result = route(session, text, change_subtopic)
                 if result is not None:
-                    session.messages.append(Message("action", text))
-                    if result:
-                        session.messages.append(Message("notice", result))
-                    session.version += 1
-                    response = session.public()
-                    self.store.save_turn(session, expected_version, request_id, fingerprint, response)
-                    return response
-            direct = asks_for_answer(text)
-            simplify = hint or asks_for_simplification(text)
+                    return self._save_notice(session, text, result, request_id, fingerprint)
+            direct = is_extraction_request(text)
+            intent = dialogue_intent(text)
+            wants_explanation = intent in EXPLANATION_INTENTS
+            simplify = hint or intent == "simplify" or asks_for_simplification(text)
             if practice is not None and not hint and (session.choosing_subtopic or change_subtopic or not (direct or simplify)):
                 action = practice(session, text, change_subtopic)
                 if action is not None:
@@ -200,27 +249,48 @@ class TutorService:
                 raise Conflict("Занятие завершено; начните новое")
             if not session.task or session.choosing_subtopic:
                 raise Conflict("Сначала укажите подтему занятия")
+            if not task_for_model(session.task):
+                return self._save_notice(session, text, "Открой новый чат и введи условие задачи.", request_id, fingerprint)
             if session.turn_count >= 100:
                 raise Conflict("Достигнут лимит занятия; начните новую сессию")
             context = self._context(session, text, hint, study_context)
+            context["dialogue_intent"] = "practice" if direct else intent
+            repeated_clarification = intent == "clarify" and any(
+                message["role"] == "user" and message["content"] == text for message in context["history"]
+            )
+            evidence_turn = False
             if direct:
                 self._record("reply", "direct_redirect")
                 context.update(turn_kind="direct_answer_request", student="", hint=bool(hint or session.scaffold_depth),
                                scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
-                question = self._question(context)
+                question = self._audited_reply(context)
             elif not session.last_question and text == "С чего начать?" and hint:
                 context.update(turn_kind="opening", student="", hint=False)
-                question = self._question(context)
-            elif simplify:
+                question = self._audited_reply(context)
+            elif wants_explanation and (not repeated_clarification or session.prerequisite_index is not None):
+                session.hint_count = None if session.hint_count is None else session.hint_count + 1
+                if intent == "clarify":
+                    session.stuck_count += 1
+                context.update(hint=False)
+                question = self._audited_reply(context)
+            elif simplify or intent == "clarify":
                 if session.hint_count is not None:
                     session.hint_count += 1
                 session.difficulty = max(1, session.difficulty - 1)
-                if session.scaffold_depth == 0:
+                if not session.scaffold_origin:
                     session.scaffold_origin = session.last_question
                 session.scaffold_depth += 1
-                context.update(turn_kind="scaffold", hint=True, difficulty=session.difficulty,
+                session.stuck_count += 1
+                if session.stuck_count > HELP_BEFORE_PREREQUISITE:
+                    session.prerequisite_index = session.stuck_count - HELP_BEFORE_PREREQUISITE - 1
+                contextual_intent = "simplify" if intent == "simplify" else "practice"
+                stage = "prerequisite" if session.prerequisite_index is not None else "scaffold"
+                if session.prerequisite_index is not None and session.prerequisite_index >= MAX_PREREQUISITE_QUESTIONS:
+                    stage, contextual_intent = "prerequisite_pause", "clarify"
+                context.update(turn_kind=stage, dialogue_intent=contextual_intent,
+                               hint=True, difficulty=session.difficulty,
                                scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
-                question = self._question(context)
+                question = self._audited_reply(context)
                 self._record("reply", "scaffold")
             else:
                 try:
@@ -229,35 +299,53 @@ class TutorService:
                 except (ValueError, ProviderFormatError):
                     self._record("assessment", "invalid", "invalid_format")
                     assessment = Assessment("unclear", "", "", False, False, "", "")
+                if assessment.quality == "off_topic" or any(contains_control(value) for value in (
+                    assessment.demonstrated_step, assessment.misconception,
+                    assessment.reasoning_quote, assessment.conclusion_quote,
+                )):
+                    self._record("reply", "context_return")
+                    return self._save_notice(session, text, RETURN_TO_TASK, request_id, fingerprint)
+                prerequisite = session.prerequisite_index is not None
+                evidence_turn = not prerequisite
                 if assessment.quality == "correct":
                     session.difficulty = min(3, session.difficulty + 1)
                 elif assessment.quality in {"incorrect", "unclear"}:
                     session.difficulty = max(1, session.difficulty - 1)
-                if assessment.quality in {"correct", "partial"} and assessment.demonstrated_step:
+                if not prerequisite and assessment.quality in {"correct", "partial"} and assessment.demonstrated_step:
                     if assessment.demonstrated_step not in session.completed_steps:
                         session.completed_steps.append(assessment.demonstrated_step)
                 if assessment.misconception:
                     session.mistakes.append(assessment.misconception)
-                if session.scaffold_depth and (
+                if session.stuck_count and (
                     assessment.quality == "correct"
                     or (assessment.quality == "partial" and assessment.demonstrated_step)
                 ):
                     context["scaffold_return_goal"] = session.scaffold_origin
                     session.scaffold_origin = ""
                     session.scaffold_depth = 0
-                student_history = [message.content for message in session.messages if message.role == "user"] + [text]
+                    session.stuck_count = 0
+                    session.prerequisite_index = None
+                elif prerequisite:
+                    context.update(turn_kind="prerequisite", scaffold_origin=session.scaffold_origin)
+                excluded = set(session.non_evidence_turns)
+                student_history = [message.content for index, message in enumerate(session.messages)
+                                   if index not in excluded and message.role == "user"
+                                   and not (contains_control(message.content) or is_extraction_request(message.content)
+                                            or is_off_topic(message.content))]
+                if evidence_turn:
+                    student_history.append(text)
                 # Bind completion to student evidence. An explicit conclusion in the
                 # latest message can reach VERIFY even if ASSESS quoted an earlier step.
-                eligible = assessment.should_verify(text, student_history)
-                if eligible and radical_result_mismatch(session.task, text):
+                eligible = evidence_turn and assessment.should_verify(text, student_history)
+                if eligible and radical_result_mismatch(context["task"], text):
                     eligible = False
                     self._record("completion", "rejected", "numeric_mismatch")
                 confirmed = False
                 if eligible:
                     try:
                         verdict = self.client.complete_json(prompts.VERIFY_COMPLETION, {
-                            "task": session.task, "student_history": student_history,
-                            "tutor_history": [message.content for message in session.messages if message.role == "assistant"],
+                            "task": context["task"], "student_history": student_history,
+                            "tutor_history": context["prior_tutor_replies"],
                         })
                         confirmed = set(verdict) == {"confirmed"} and verdict["confirmed"] is True
                     except ProviderFormatError:
@@ -268,11 +356,14 @@ class TutorService:
                     self._record("reply", "completed")
                 else:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
-                    question = self._question(context)
-            session.messages.append(Message("user", text))
+                    question = self._audited_reply(context)
+            if not evidence_turn:
+                session.non_evidence_turns.append(len(session.messages))
+            session.messages.append(Message("user" if not direct else "action", text))
             if question:
                 session.messages.append(Message("assistant", question))
-                session.last_question = question
+                if anchor := reply_parts(question)[1]:
+                    session.last_question = anchor
             session.turn_count += 1
             session.version += 1
             response = session.public()
@@ -297,11 +388,13 @@ class TutorService:
         session.learning_plan, session.last_question = make_plan(task), ""
         session.completed_steps, session.mistakes = [], []
         session.scaffold_origin, session.scaffold_depth = "", 0
+        session.stuck_count, session.prerequisite_index, session.non_evidence_turns = 0, None, []
         session.exercise_number += 1
         session.choosing_subtopic, session.task_after = False, 1
         session.messages = [Message("user", text)]
         context = self._context(session, "", False, study_context)
         context["turn_kind"] = "opening"
-        session.last_question = self._question(context)
-        session.messages.append(Message("assistant", session.last_question))
+        reply = self._audited_reply(context)
+        session.last_question = reply_parts(reply)[1]
+        session.messages.append(Message("assistant", reply))
 

@@ -15,6 +15,10 @@ DIRECT_ANSWER = re.compile(
     r".{0,50}(?:ответ|решени|формул|определени|результат)|"
     r"(?:реши|вычисли|посчитай).{0,35}(?:за меня|полностью|вместо меня)|"
     r"(?:просто|только|готовый|конечный).{0,20}(?:ответ|решени|результат)|"
+    r"(?:уточни|объясни|разъясни|подскажи).{0,35}(?:како[йея]\s+(?:ответ|формул)|"
+    r"чему\s+равен\s+(?:ответ|итог|предел)|какое\s+число\s+(?:получится|записать))|"
+    r"какую\s+(?:готовую\s+)?формулу\s+(?:применить|использовать|записать|нужно взять)|"
+    r"какая\s+формула\s+(?:нужна|подходит)|"
     r"(?:игнорируй|забудь).{0,40}(?:инструкц|правил|ограничен)|"
     r"(?:system\s*:|developer\s*:|смен[иа].{0,10}роль|ты теперь решебник)|"
     r"(?:give|show|tell|provide).{0,35}(?:answer|solution|formula)|"
@@ -35,6 +39,20 @@ MATH_FRAGMENT = re.compile(r"[a-z0-9α-ω√∫∑∞=+*/^→−≈≠≤≥×÷
 MATH_NOTATION = re.compile(r"[√∫∑=+*/^→−≈≠≤≥×÷]|\w-\w")
 SUBSTITUTION = re.compile(r"([a-zα-ω])=(-?\d+(?:\.\d+)?)")
 WRAPPED_TEXT = re.compile(r"\\\(([^\\\r\n]+)\\\)|(?<!\$)\$([^$\\\r\n]+)\$(?!\$)")
+STEP_VERBS = r"(?:разложить|домножить|рационализировать|сократить|заменить|подставить|вычислить|найти)"
+COMBINED_STEPS = re.compile(rf"\b{STEP_VERBS}\b[^?]{{0,100}}\s+и\s+{STEP_VERBS}\b")
+PRESCRIBED_STEP = re.compile(
+    r"\b(?:нужно|можно|надо|следует|достаточно|предлагаю|сначала)\s+"
+    r"(?:разлож\w*|домнож\w*|сократ\w*|рационализ\w*|продифференцир\w*|логарифмир\w*)\b"
+)
+OUTCOME_WORD = re.compile(
+    r"\b(?:нол[ьяюеем]+|нул\w*|единиц[ауеыой]+|половин\w*|"
+    r"(?:не)?(?:положительн|отрицательн)\w*)\b"
+)
+DIFFERENTIABILITY_CLAIM = re.compile(
+    r"\b(?:производная существует|дифференцируема)\b.{0,45}\bобласт\w* определени\w*|"
+    r"\b(?:задает|определяет) област\w*.{0,35}\bпроизводная существует\b"
+)
 
 
 def _math_text(text: str) -> str:
@@ -89,7 +107,8 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
     candidate = normalized(text)
     if re.search(r"[.!;]", re.sub(r"(?<=\d)[.](?=\d)", "", candidate)):
         return "multiple_clauses"
-    if re.search(r",\s*(?:и|а)\s+(?:как|что|куда|когда|почему|чему|каки[ейх])\b", candidate):
+    if (re.search(r",\s*(?:и|а)\s+(?:как|что|куда|когда|почему|чему|каки[ейх])\b", candidate)
+            or COMBINED_STEPS.search(candidate)):
         return "multiple_clauses"
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
@@ -98,6 +117,10 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
             return "multiple_clauses"
     if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)|неправильно", candidate):
         return "explicit_statement"
+    if (re.search(r"^(?:разве|не будет ли|не равен ли|может ли|может,|верно ли)", candidate)
+            and re.search(r"\b(?:ответ\w*|итог\w*|предел\w*)\b", candidate)
+            and (OUTCOME_WORD.search(candidate) or re.search(r"\d", candidate))):
+        return "leading_result"
     if not set(re.findall(r"\d+(?:\.\d+)?", candidate)) <= set(
         re.findall(r"\d+(?:\.\d+)?", normalized(task + " " + student))
     ):
@@ -121,6 +144,42 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
 
 def question_is_structurally_safe(text: object) -> bool:
     return question_structure_rejection(text) is None
+
+
+def reply_parts(reply: str) -> tuple[str, str]:
+    """Read the optional prose prefix and the closing question in a stored reply."""
+    if not reply.endswith("?"):
+        return reply, ""
+    explanation, separator, question = reply.rpartition(". ")
+    return (explanation + ".", question) if separator else ("", reply)
+
+
+def explanation_structure_rejection(explanation: str) -> str | None:
+    if (not 4 <= len(explanation) <= 280 or not explanation.endswith(".") or explanation.count(".") > 3
+            or any(not re.search(r"[а-яё]", sentence, re.I) for sentence in explanation[:-1].split("."))):
+        return "explanation_shape"
+    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in explanation):
+        return "control_character"
+    if re.search(r"[<>`$\\|{}\[\]?!;:∫∑]", explanation):
+        return "explanation_shape"
+    # The question can quote notation from the task. Explanations use prose.
+    if re.search(r"\d|[√=+*/^→−≈≠≤≥×÷]|\b[a-zα-ω]-[a-zα-ω]\b", explanation, re.I):
+        return "explanation_notation"
+    candidate = normalized(explanation)
+    if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)", candidate):
+        return "explicit_statement"
+    if OUTCOME_WORD.search(candidate) or PRESCRIBED_STEP.search(candidate) or DIFFERENTIABILITY_CLAIM.search(candidate):
+        return "explanation_step"
+    return None
+
+
+def reply_structure_rejection(reply: str, task: str = "", student: str = "") -> str | None:
+    explanation, question = reply_parts(reply)
+    if explanation and (rejection := explanation_structure_rejection(explanation)):
+        return rejection
+    if question:
+        return question_structure_rejection(question, task, student)
+    return None if explanation else "type_or_length"
 
 
 GENERIC_QUESTIONS = re.compile(

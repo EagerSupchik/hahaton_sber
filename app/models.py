@@ -86,6 +86,9 @@ class Session:
     hint_count: int | None = None
     scaffold_origin: str = ""
     scaffold_depth: int = 0
+    stuck_count: int = 0
+    prerequisite_index: int | None = None
+    non_evidence_turns: list[int] = field(default_factory=list)
     subtopic: str = ""
     previous_exercises: list[dict] = field(default_factory=list)
     exercise_number: int = 0
