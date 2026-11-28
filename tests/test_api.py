@@ -174,6 +174,24 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(current["version"], 1)
         self.assertEqual(self.request("GET", f"/api/sessions/{session['id']}")[1], current)
 
+    def test_failed_question_validation_returns_a_saved_turn(self):
+        class RejectedQuestionModel:
+            def complete_json(self, system, context):
+                if system != prompts.GUIDE:
+                    raise AssertionError("A prescribed method must be rejected before audit")
+                return {"question": "Как избавиться от корня в числителе?"}
+
+        self.service.client = RejectedQuestionModel()
+        session = self.service.create(scenario_id="limit-radical")
+        message = {"text": "Не понимаю", "request_id": str(uuid4()), "expected_version": 0}
+        with self.assertLogs("app.service", level="WARNING"):
+            status, updated = self.request("POST", f"/api/sessions/{session['id']}/messages", message)
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["version"], 1)
+        self.assertEqual([msg["role"] for msg in updated["messages"]], ["user", "guidance"])
+        self.assertEqual(updated["messages"][0]["content"], message["text"])
+        self.assertEqual(self.request("GET", f"/api/sessions/{session['id']}")[1], updated)
+
     def test_foreign_origin_and_host(self):
         self.assertEqual(self.request("GET", "/api/health", headers={"Host": "evil.example"})[0], 403)
         self.assertEqual(self.request("POST", "/api/sessions", {}, {"Origin": "https://evil.example"})[0], 403)

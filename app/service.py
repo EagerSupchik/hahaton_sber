@@ -30,10 +30,12 @@ class ModelClient(Protocol):
 AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
 LOGGER = logging.getLogger(__name__)
 NEUTRAL_REPAIR = (
-    "Выбери другое маленькое наблюдение об исходной задаче. "
-    "Назови один объект из условия словами и спроси о его роли или о том, что ученик может проверить. "
-    "Не предлагай метод, операцию, число или формулу. Не повторяй вопросы из recent_questions."
+    "Выбери один объект из условия или из последнего хода ученика и назови его словами. "
+    "Спроси об одном свойстве или наблюдении, которое ученик может проверить сам. "
+    "Начни сразу с вопроса. Без вступления, второго действия, нового метода или формулы. "
+    "Не повторяй вопросы из recent_questions."
 )
+STUDY_GUIDANCE = "Можно продолжить с любого понятного места. Напиши, что ты уже заметил или где возникло затруднение."
 REPAIR_INSTRUCTIONS = {
     "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
     "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
@@ -42,7 +44,7 @@ REPAIR_INSTRUCTIONS = {
     "markup_or_code": "Назови математический объект словами. Убери формулы и разметку.",
     "notation_not_in_source": "Назови математический объект словами.",
     "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
-    "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
+    "multiple_clauses": "Начни сразу с одного короткого вопроса об одном объекте. Убери вступление, утверждения и второе действие.",
     "prescribed_method": "Спроси об одном наблюдении, не называя способ или формулу, которых ученик ещё не предложил.",
     "prescribed_step": "Убери готовое действие. Задай вопрос о детали, которую ученик может проверить сам.",
     "forbidden_method": "Выбери вопрос, не упоминающий запрещённый метод.",
@@ -123,6 +125,7 @@ class TutorService:
                 "last_question": context["last_question"], "hint": context["hint"],
                 "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
                 "scaffold_depth": context.get("scaffold_depth"), "hint_level": context["hint_level"],
+                "after_guidance": context.get("after_guidance", False),
                 "recent_questions": context["recent_questions"],
                 "assessment_submission": review,
             })
@@ -138,7 +141,7 @@ class TutorService:
         self._record(stage, "invalid", "invalid_format")
         return None, stage, "invalid_format"
 
-    def _question(self, context: dict) -> str:
+    def _question(self, context: dict) -> str | None:
         depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
         level = "focused" if depth >= 3 else "narrow" if depth else "observe"
         context = {**context, "hint_level": level}
@@ -166,15 +169,15 @@ class TutorService:
         self._record("reply", "unavailable", reason)
         reference = uuid4().hex[:10]
         LOGGER.warning("tutor_question rejected ref=%s level=%s attempts=%s", reference, level, attempts)
-        if reason == "repeat":
-            explanation = "Модель повторила уже заданный вопрос."
-        elif stage == "audit" and reason == "invalid_format":
-            explanation = "Модель не подтвердила проверку вопроса в ожидаемом формате."
-        elif reason in {"markup_or_code", "invalid_format", "type_or_length", "question_shape"}:
-            explanation = "Модель вернула вопрос в неожиданном формате."
-        else:
-            explanation = "Вопрос модели не прошёл проверку."
-        raise ProviderFormatError(f"{explanation} Попробуй повторить отправку. Код для логов: {reference}.")
+        return None
+
+    @staticmethod
+    def _append_question(session: Session, question: str | None) -> None:
+        if question is None:
+            session.messages.append(Message("guidance", STUDY_GUIDANCE))
+        elif question:
+            session.messages.append(Message("assistant", question))
+            session.last_question = question
 
     @staticmethod
     def _context(session, text, hint, study_context):
@@ -187,6 +190,8 @@ class TutorService:
                    "learning_plan": session.learning_plan,
                    "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                    "difficulty": session.difficulty, "hint": hint}
+        if session.messages and session.messages[-1].role == "guidance":
+            context["after_guidance"] = True
         if study_context:
             context["study_context"] = study_context
         return context
@@ -310,9 +315,7 @@ class TutorService:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
                     question = self._question(context)
             session.messages.append(Message("user", text))
-            if question:
-                session.messages.append(Message("assistant", question))
-                session.last_question = question
+            self._append_question(session, question)
             session.turn_count += 1
             session.version += 1
             response = session.public()
@@ -343,6 +346,5 @@ class TutorService:
         session.messages = [Message("user", text)]
         context = self._context(session, "", False, study_context)
         context["turn_kind"] = "opening"
-        session.last_question = self._question(context)
-        session.messages.append(Message("assistant", session.last_question))
+        self._append_question(session, self._question(context))
 

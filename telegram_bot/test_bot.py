@@ -169,7 +169,7 @@ class TestBot(unittest.TestCase):
         self.assertTrue(any(call.args[1].get("turn_kind") == "scaffold"
                             for call in self.model.complete_json.call_args_list))
 
-    def test_tutor_replaces_repeated_or_rejected_questions_for_custom_tasks(self):
+    def test_tutor_saves_turns_when_questions_fail_validation(self):
         self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/new Найти производную функции f(x) = x².")
         self.assertEqual(self.send(1, 2, "Я вспомнил определение производной"), QUESTION)
@@ -179,8 +179,11 @@ class TestBot(unittest.TestCase):
         self.assertNotEqual(different, QUESTION)
         self.assertNotEqual(simpler, different)
         self.assertNotIn("x = 4", simpler)
-        self.assertIn("недоступен", simpler)
-        self.assertEqual(self.session(1).messages[-1].content, different)
+        session = self.session(1)
+        self.assertEqual(session.last_question, different)
+        self.assertEqual([message.role for message in session.messages[-2:]], ["user", "guidance"])
+        self.assertEqual(session.messages[-2].content, "не знаю, помоги")
+        self.assertEqual(session.messages[-1].content, simpler)
 
     def test_student_answer_continues_the_current_method(self):
         self.bot = TutorBot(TutorService(self.store, self.model))

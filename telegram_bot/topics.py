@@ -104,7 +104,8 @@ def substantive_answer(text: str) -> bool:
 def lesson_question(session):
     if session["status"] == "completed":
         return "Пример разобран."
-    return next((message["content"] for message in reversed(session["messages"]) if message["role"] == "assistant"),
+    return next((message["content"] for message in reversed(session["messages"])
+                 if message["role"] in {"assistant", "guidance"}),
                 "Пришли свой первый шаг или отправь /hint, чтобы начать с вопроса.")
 
 

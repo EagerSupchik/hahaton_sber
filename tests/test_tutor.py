@@ -256,21 +256,32 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(result["messages"][-1]["content"], candidate)
         self.assertEqual(self.model.calls[3][1]["repair_reason"], "misaligned")
 
-    def test_repeated_repair_returns_an_error_without_saving_a_turn(self):
+    def test_repeated_rejection_saves_turn_and_allows_continuation(self):
         opening = "Что ты заметил в подкоренном выражении?"
         self.model_question(opening)
         self.send("С чего начать?", hint=True)
         saved = self.store.get(self.session["id"]).public()
         self.model.responses = [assessment()] + [{"question": opening}] * 3
-        draft = "Я попытался подставить значение."
+        text = "Я попытался подставить значение."
+        arguments = {"text": text, "request_id": str(uuid4()), "expected_version": saved["version"]}
         with self.assertLogs("app.service", level="WARNING") as captured:
-            with self.assertRaisesRegex(ProviderFormatError, r"повторила.*Код для логов: [a-f0-9]{10}") as failure:
-                self.send(draft)
-        self.assertIn(str(failure.exception).split()[-1].rstrip("."), captured.output[-1])
+            result = self.service.reply(self.session["id"], **arguments)
+        self.assertRegex(captured.output[-1], r"ref=[a-f0-9]{10}")
         self.assertEqual(captured.output[-1].count("pedagogy:repeat"), 3)
-        self.assertNotIn(draft, captured.output[-1])
+        self.assertNotIn(text, captured.output[-1])
         self.assertNotIn(opening, captured.output[-1])
-        self.assertEqual(self.store.get(self.session["id"]).public(), saved)
+        self.assertEqual([msg["role"] for msg in result["messages"][-2:]], ["user", "guidance"])
+        self.assertEqual(result["messages"][-2]["content"], text)
+        self.assertEqual(self.store.get(self.session["id"]).last_question, opening)
+        self.assertEqual(self.service.reply(self.session["id"], **arguments), result)
+
+        next_question = "Что находится под знаком корня в числителе?"
+        self.model_question(next_question)
+        result = self.send("Не понимаю")
+        self.assertEqual(result["messages"][-1]["content"], next_question)
+        context = self.model.calls[-2][1]
+        self.assertTrue(context["after_guidance"])
+        self.assertEqual(context["recent_questions"], [opening])
 
     def test_repair_rejects_rephrased_substitution_question(self):
         self.model_turn(question="Чему равен числитель при подстановке нуля вместо x?")
@@ -336,11 +347,20 @@ class TutorTests(unittest.TestCase):
             assessment(), {"question": "Разве ответ не равен 1/2?"}, ProviderFormatError("invalid repair"),
             {"question": "Некорректная реплика."},
         ]
-        with self.assertRaises(ProviderFormatError):
-            self.send()
-        self.assertEqual(self.store.get(self.session["id"]).messages, [])
+        with self.assertLogs("app.service", level="WARNING"):
+            result = self.send()
+        self.assertEqual([msg["role"] for msg in result["messages"]], ["user", "guidance"])
         self.assertEqual(len(self.model.calls), 4)
         self.assertNotIn(prompts.AUDIT, [call[0] for call in self.model.calls])
+
+    def test_transforming_the_root_is_too_direct_after_substitution(self):
+        leading = "Какое алгебраическое преобразование применяют, чтобы избавиться от корня в числителе?"
+        self.model.responses = [assessment(), {"question": leading}]
+        candidate = "Что можно заключить о пределе по результату прямой подстановки?"
+        self.model_question(candidate)
+        result = self.send("0/0")
+        self.assertEqual(result["messages"][-1]["content"], candidate)
+        self.assertEqual(self.model.calls[-2][1]["repair_reason"], "prescribed_method")
 
     def test_semantic_answer_inside_question_is_blocked_by_audit(self):
         self.model.responses = [

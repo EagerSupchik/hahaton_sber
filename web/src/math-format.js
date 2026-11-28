@@ -38,15 +38,24 @@ export function plainMathText(value) {
 }
 
 export function problemFormulaSource(value, instruction = '') {
-  const latex = expressionSource(value);
-  if (!/(?<!\p{L})предел\p{L}*/iu.test(instruction) || /(?:\\lim|^lim)(?![a-z])/iu.test(latex)) {
-    return latex;
+  const source = stripMath(value);
+  const limit = source.match(/^(?:\\lim|lim)\s*(?:_\s*\{([^{}]+)\}|_?\s*\(?([a-zα-ω]\s*(?:\\to|\\rightarrow|→|->)\s*[+−-]?(?:\d+(?:[.,]\d+)?|∞|\\infty))\)?)/iu);
+  if (limit) {
+    const approach = (limit[1] ?? limit[2]).trim().replace(/→|->/gu, '\\to ').replace('∞', '\\infty').replace('−', '-');
+    // Convert any slash in the operand after detaching the operator and its subscript.
+    return '\\lim_{' + approach + '}' + asSimpleFraction(expressionSource(source.slice(limit[0].length)));
   }
-  const approach = plainMathText(instruction).match(/(?<!\p{L})(?:при|когда)\s+([a-zα-ω])\s*(?:→|->)\s*([+−-]?(?:\d+(?:[.,]\d+)?|∞))(?!\d|[.,]\d)/iu);
-  if (!approach) return latex;
-  const [, variable, point] = approach;
-  const target = point.replace('−', '-').replace('∞', '\\infty');
-  return '\\lim_{' + variable + '\\to ' + target + '}\\,' + latex;
+
+  const bare = source.match(/^(?:\\lim|lim)(?=\s|\()/iu);
+  const latex = expressionSource(bare ? source.slice(bare[0].length) : source);
+  const approach = /(?<!\p{L})предел\p{L}*/iu.test(instruction) && plainMathText(instruction)
+    .match(/(?<!\p{L})(?:при|когда)\s+([a-zα-ω])\s*(?:→|->)\s*([+−-]?(?:\d+(?:[.,]\d+)?|∞))(?!\d|[.,]\d)/iu);
+  if (approach && !/\\lim(?![a-z])/iu.test(latex)) {
+    const [, variable, point] = approach;
+    const target = point.replace('−', '-').replace('∞', '\\infty');
+    return '\\lim_{' + variable + '\\to ' + target + '}\\,' + latex;
+  }
+  return bare ? '\\lim\\,' + asSimpleFraction(latex) : latex;
 }
 
 function expressionSource(value) {
@@ -65,6 +74,10 @@ function expressionSource(value) {
     .replace(/(?:√|\bsqrt)\s*\(([^()]*)\)/gu, '\\sqrt{$1}')
     .replace(/√([a-z\d])/giu, '\\sqrt{$1}')
     .replace(/\b(sin|cos|tan|ln|log|exp)\b/gu, '\\$1 ');
+  return asSimpleFraction(latex);
+}
+
+function asSimpleFraction(latex) {
   if (!latex.includes('/')) return latex;
   let depth = 0;
   let divider = -1;

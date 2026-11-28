@@ -62,7 +62,7 @@ def now() -> str:
 
 @dataclass
 class Message:
-    role: Literal["user", "assistant", "action", "notice"]
+    role: Literal["user", "assistant", "action", "notice", "guidance"]
     content: str
     created_at: str = field(default_factory=now)
 

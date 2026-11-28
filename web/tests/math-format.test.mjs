@@ -41,3 +41,19 @@ test('renders the limit operator for saved tasks and avoids duplicating an expli
   assert.match(katex.renderToString(restored, { output: 'mathml', displayMode: true }), /<munder>.*<mi>lim<\/mi>/u);
   assert.equal(problemFormulaSource(fraction, 'Найди значение функции при x → 0.'), fraction);
 });
+
+test('keeps the limit outside the fraction in a generated assessment', () => {
+  const instruction = 'Вычислите предел при x → 0, используя первый замечательный предел.';
+  for (const expression of [
+    'lim_{x→0} sin(5x)/x',
+    'lim (x -> 0) sin(5x)/x',
+    'lim_{x\\to 0} \\sin(5x) / x',
+    '\\lim_{x\\to 0}\\frac{\\sin(5x)}{x}',
+  ]) {
+    const { formula } = splitProblem(instruction + '\n' + expression);
+    const source = problemFormulaSource(formula, instruction);
+    assert.match(source, /^\\lim_\{x\s*\\to\s*0\}\\frac\{/u);
+    const mathml = katex.renderToString(source, { output: 'mathml', displayMode: true });
+    assert.match(mathml, /<munder>.*<mi>lim<\/mi>.*<\/munder><mfrac>/u);
+  }
+});

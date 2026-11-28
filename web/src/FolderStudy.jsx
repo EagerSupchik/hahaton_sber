@@ -197,7 +197,7 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
         {index === 0 && reviewAnswer}
         <article className={`ws-message ${['user', 'action'].includes(message.role) ? 'is-student' : 'is-tutor'}`}>
         {message.role === 'assistant' && <span className="ws-avatar"><Glyph name="logo" size={17} /></span>}
-        <div>{(message.role === 'notice' || message.role === 'assistant') && <small>{message.role === 'notice' ? 'Учебный чат' : 'Шаг'}</small>}
+        <div>{['notice', 'guidance', 'assistant'].includes(message.role) && <small>{message.role === 'assistant' ? 'Шаг' : 'Учебный чат'}</small>}
           <p>{plainMathText(message.content)}</p>
           {message.role === 'notice' && <button type="button" className="ws-link ws-inline" onClick={onTopics}>К темам<Glyph name="right" size={16} /></button>}
           {files[index] && <SolutionAttachment file={files[index]} />}</div>
