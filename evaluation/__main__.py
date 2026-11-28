@@ -145,6 +145,10 @@ def evaluate_case(client, case):
             }
 
 
+def quota_hit(requests):
+    return next((event["http_status"] for event in requests if event.get("http_status") in (402, 429)), None)
+
+
 def run_live(args, cases):
     selected = load_pedagogy_suite() if args.pedagogy else cases
     if args.quick:
@@ -222,13 +226,23 @@ def run_live(args, cases):
             service = TutorService(Store(str(Path(scratch) / "sessions.sqlite3")), client, **options)
             for case in run["cases"]:
                 print(f"Тьютор: {case['id']}", flush=True)
+                request_start = len(client.requests)
                 run_case(service, client, case, observations)
+                quota_status = quota_hit(client.requests[request_start:]) if args.stop_on_quota else None
+                if quota_status:
+                    run.update(status="quota_limited", quota_http_status=quota_status)
+                    return 4
                 update_api_counts(run, client)
                 write_run(output, run)
         if args.judge:
             for case in run["cases"]:
                 print(f"Оценка LLM: {case['id']}", flush=True)
+                request_start = len(client.requests)
                 evaluate_case(client, case)
+                quota_status = quota_hit(client.requests[request_start:]) if args.stop_on_quota else None
+                if quota_status:
+                    run.update(status="quota_limited", quota_http_status=quota_status)
+                    return 4
                 update_api_counts(run, client)
                 write_run(output, run)
         turns = [turn for case in run["cases"] for turn in case["turns"]]
@@ -261,6 +275,7 @@ def main():
     live.add_argument("--judge", action="store_true", help="Добавить отдельные живые вызовы для оценщика")
     live.add_argument("--output", type=Path, help="Новый каталог для артефактов")
     live.add_argument("--case", action="append", help="Ограничить прогон указанным ID сценария. Можно повторять.")
+    live.add_argument("--stop-on-quota", action="store_true", help="Остановиться после сценария при HTTP 402/429")
     review = commands.add_parser("review", help="Импортировать независимую экспертную разметку")
     review.add_argument("run_directory", type=Path)
     review.add_argument("labels", type=Path)
