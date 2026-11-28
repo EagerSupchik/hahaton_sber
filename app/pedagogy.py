@@ -67,6 +67,8 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
         return "markup_or_code"
     if re.search(r"[.!;]", re.sub(r"(?<=\d)[.](?=\d)", "", candidate)):
         return "multiple_clauses"
+    if re.search(r",\s*(?:и|а)\s+(?:как|что|куда|когда|почему|чему|каки[ейх])\b", candidate):
+        return "multiple_clauses"
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
         fragment = suffix.rstrip("?").strip()
@@ -124,6 +126,9 @@ def is_generic_question(question: str) -> bool:
 def question_focus_key(question: str) -> str:
     """Group common rephrasings of the same direct-substitution calculation."""
     text = normalized(question).rstrip("? ")
+    if text.startswith("какое значение переменной") and re.search(r"подстав|подстанов", text):
+        target = re.search(r"числител|знаменател|корн", text)
+        return "substitution-input:" + (target[0] if target else "")
     if re.search(r"подстав|подстанов", text) and re.match(
         r"чему (?:равен|равна|равно)|какое значение|что получ|какие значения", text
     ):
@@ -169,20 +174,22 @@ FALLBACK_QUESTIONS = {
     ),
 }
 
+LIMIT_TASK = re.compile(r"\bпредел\w*|\blim(?=\s|_|[({]|$)")
+TRIG_FUNCTION = re.compile(r"(?:\\|\b)(?:sin|cos|tg|tan|ctg|cot)(?=\s*[(\[{]|\s|\\)|синус|косинус|тангенс")
+
 
 def safe_fallback(task: str, previous_questions: list[str], student: str = "", *, hint: bool = False) -> str:
     """Choose a fresh, static question about the structure, without echoing user data."""
     task = normalized(task)
-    is_limit = bool(re.search(r"предел|\blim\b", task))
-    if not is_limit:
+    if not LIMIT_TASK.search(task):
         kind = "other"
     elif re.search(r"√|sqrt|корень|подкоренн", task):
         kind = "radical"
-    elif re.search(r"\b(?:sin|cos|tg|tan|ctg|cot)\s*\(|синус|косинус|тангенс", task):
+    elif TRIG_FUNCTION.search(task):
         kind = "trigonometric"
     elif re.search(r"\)\s*\^|основание степени|показатель степени", task):
         kind = "power"
-    elif "/" in task or "знаменател" in task or "дроб" in task:
+    elif any(mark in task for mark in ("/", r"\frac", "знаменател", "дроб")):
         kind = "fraction"
     else:
         kind = "limit"

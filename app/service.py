@@ -8,6 +8,7 @@ from typing import Callable, Protocol
 from uuid import uuid4
 
 from app import prompts
+from app.assessment_grading import radical_result_mismatch
 from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.models import Assessment, Message, Session
@@ -16,6 +17,7 @@ from app.pedagogy import (
     question_structure_rejection, safe_fallback,
 )
 from app.scenarios import SCENARIOS
+from app.scaffolding import asks_for_simplification, simpler_question
 from app.store import Conflict, Store
 
 
@@ -45,8 +47,8 @@ class TutorService:
         # Fixed lock stripes avoid retaining a lock for every historical session.
         self._locks = [threading.Lock() for _ in range(64)]
 
-    def create(self, *, scenario_id: str | None = None, task: str | None = None, difficulty: int = 2,
-               workspace: dict | None = None) -> dict:
+    def create(self, *, scenario_id: str | None = None, task: str | None = None,
+               difficulty: int = 2, workspace: dict | None = None, _session_id: str | None = None) -> dict:
         if bool(scenario_id) == bool(task):
             raise ValueError("Укажите либо scenario_id, либо собственную задачу")
         if type(difficulty) is not int or not 1 <= difficulty <= 3:
@@ -59,7 +61,8 @@ class TutorService:
         if not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
         first = safe_fallback(task, [])
-        session = Session(id=str(uuid4()), task=task.strip(), scenario_id=scenario_id, difficulty=difficulty,
+        session = Session(id=_session_id or str(uuid4()), task=task.strip(), scenario_id=scenario_id,
+                          difficulty=difficulty,
                           messages=[Message("assistant", first)], last_question=first,
                           learning_plan=make_plan(task), hint_count=0)
         if workspace is None:
@@ -160,12 +163,16 @@ class TutorService:
             if asks_for_answer(text):
                 self._record("reply", "direct_redirect")
                 question = safe_fallback(session.task, recent_questions)
-            elif hint:
+            elif hint or asks_for_simplification(text):
                 if session.hint_count is not None:
                     session.hint_count += 1
                 session.difficulty = max(1, session.difficulty - 1)
-                context["difficulty"] = session.difficulty
-                question = self._question(context)
+                if not session.scaffold_origin:
+                    session.scaffold_origin = session.last_question
+                question, session.scaffold_depth, goal = simpler_question(
+                    session.scaffold_origin, session.scaffold_depth, recent_questions,
+                )
+                self._record("reply", "scaffold", goal)
             else:
                 try:
                     assessment = Assessment.parse(self.client.complete_json(prompts.ASSESS, context))
@@ -182,10 +189,20 @@ class TutorService:
                         session.completed_steps.append(assessment.demonstrated_step)
                 if assessment.misconception:
                     session.mistakes.append(assessment.misconception)
+                if session.scaffold_origin and (
+                    assessment.quality == "correct"
+                    or (assessment.quality == "partial" and assessment.demonstrated_step)
+                ):
+                    context["scaffold_return_goal"] = session.scaffold_origin
+                    session.scaffold_origin = ""
+                    session.scaffold_depth = 0
                 student_history = [message.content for message in session.messages if message.role == "user"] + [text]
                 # Bind completion to student evidence. An explicit conclusion in the
                 # latest message can reach VERIFY even if ASSESS quoted an earlier step.
                 eligible = assessment.should_verify(text, student_history)
+                if eligible and radical_result_mismatch(session.task, text):
+                    eligible = False
+                    self._record("completion", "rejected", "numeric_mismatch")
                 confirmed = False
                 if eligible:
                     try:

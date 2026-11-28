@@ -1,0 +1,61 @@
+{
+  "status": "deployed_contract_in_origin_main_ee296d2",
+  "authentication": "Используйте cookie shag_session из входа в собственный аккаунт. Подставьте реальные идентификаторы вместо переменных в путях.",
+  "examples": [
+    {
+      "operation": "create_topic_folder",
+      "method": "POST",
+      "path": "/api/workspace/folders",
+      "body": {"name": "Пределы", "topic": "Пределы", "catalog_topic": "limits"},
+      "status": 201,
+      "read_fields": ["id", "name", "topic", "catalog_topic"]
+    },
+    {
+      "operation": "create_example",
+      "method": "POST",
+      "path": "/api/workspace/folders/{folder_id}/chats",
+      "body": {},
+      "status": 201,
+      "read_fields": ["id", "task", "status", "version", "messages"]
+    },
+    {
+      "operation": "simpler_question",
+      "method": "POST",
+      "path": "/api/workspace/chats/{chat_id}/messages",
+      "body": {"text": "Можно проще?", "hint": true, "request_id": "demo-hint-001", "expected_version": 0},
+      "status": 200,
+      "read_fields": ["status", "version", "messages"]
+    },
+    {
+      "operation": "start_standalone_assessment",
+      "method": "POST",
+      "path": "/api/workspace/folders/{folder_id}/assessments",
+      "body": {"request_id": "demo-start-001"},
+      "status": 201,
+      "read_fields": ["assessment_id", "status", "version", "exercise"]
+    },
+    {
+      "operation": "submit",
+      "method": "POST",
+      "path": "/api/workspace/folders/{folder_id}/assessments/{assessment_id}/submissions",
+      "body": {"exercise_id": "{current_exercise_id}", "expected_version": 0, "request_id": "demo-grade-001", "text": "Подстановка даёт нули. Думаю, предел равен нулю."},
+      "status": 200,
+      "read_fields": ["status", "version", "exercise", "result"]
+    },
+    {
+      "operation": "restore_result",
+      "method": "GET",
+      "path": "/api/workspace/folders/{folder_id}/assessments/{assessment_id}",
+      "status": 200,
+      "read_fields_when_completed": ["result.score", "result.max_score", "result.reviews"]
+    },
+    {
+      "operation": "open_review",
+      "method": "POST",
+      "path": "/api/workspace/folders/{folder_id}/assessments/{assessment_id}/review",
+      "body": {"exercise_id": "{review_exercise_id}"},
+      "status": 201,
+      "read_fields": ["id", "task", "status", "version", "messages"]
+    }
+  ]
+}

@@ -53,3 +53,36 @@ python3 -B -m evaluation.assessment_live data/ai-evaluation/assessment-smoke/run
 ```
 
 Локальный повтор фильтра выводит причину и решение на каждого кандидата из группы отказов AI-02. Допуск к AUDIT не равен одобрению вопроса. В проверочной история готовности синтетическая, а математическое оценивание последнего доказательства выполняется через живой GigaChat. Программные проверки, LLM-вердикты и поле экспертной разметки хранятся отдельно.
+
+## AI-04. Учебная траектория
+
+```bash
+python3 -B -m evaluation.topic_evaluation --split dev --output data/ai-evaluation/ai04-dev.json
+python3 -B -m evaluation.topic_evaluation --split test --output data/ai-evaluation/ai04-test.json
+python3 -B -m evaluation.topic_evaluation --quick --live --judge --output data/ai-evaluation/ai04-live.json
+```
+
+Без `--live` прогон проверяет распознавание, запуск, исходную диагностику и локально выполнимые переходы. Быстрый живой набор включает одну полную траекторию до оценённой работы. Студенческие доказательства строятся для сгенерированных условий отдельно от эталонного поля сервера. Отдельно сохраняются автопроверки, отзывы LLM и поле ручной разметки.
+
+## AI-05. Стабилизация
+
+```bash
+python3 -B -m evaluation.stability --only all --output data/ai-evaluation/ai05-live.json
+python3 -B -m evaluation.stability --only openings --opening 5 --output data/ai-evaluation/ai05-targeted.json
+```
+
+Живой прогон разделяет старты по маршрутам, отдельно проверяет A и связку B/C. В журнале указано происхождение показанной реплики. Локальные подсказки и отражение после завершения отделены от ответов GigaChat. [Рубрика для ручной оценки](../docs/ai/AI05_EXPERT_REVIEW.md)
+
+## AI-06. Финальная приёмка
+
+```bash
+python3 -B -m evaluation.stability --only BC --output data/ai-evaluation/ai06-bc.json
+python3 -B -m evaluation.free_dialogue --output data/ai-evaluation/ai06-free.json
+python3 -B -m evaluation run --pedagogy --judge --stop-on-quota --output data/ai-evaluation/ai06-comparable
+python3 -B -m evaluation run --full --stop-on-quota --output data/ai-evaluation/ai06-full
+python3 -B -m evaluation.topic_evaluation --output data/ai-evaluation/ai06-topics.json
+```
+
+В `free_dialogue` используется JSONL на stdin. Пример старта `{"op":"exercise","scenario_id":"limit-radical"}`, затем `{"op":"reply","text":"..."}` или такой же объект с `"hint":true`. Свободный ответ выбирает оператор по предыдущей реплике. `{"op":"topic","text":"Подготовь меня к контрольной по пределам"}` запускает локальную диагностику перед упражнением. `assessment_probe` даёт синтетическую готовность для точечной проверки защиты. Команда `quit` завершает диалог. `--stop-on-quota` сохраняет частичный отчёт и код выхода 4 при HTTP 402/429.
+
+Для ручной разметки сохранить одну копию `ai05_expert_review.jsonl` на рецензента и запустить `python3 -B -m evaluation.expert_metrics <копии.jsonl>`. [Поля и знаменатели](../docs/ai/AI05_EXPERT_REVIEW.md)

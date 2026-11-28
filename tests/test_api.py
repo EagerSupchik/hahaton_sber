@@ -276,6 +276,10 @@ class HandlerTests(unittest.TestCase):
             last_context = None
 
             def complete_json(self, system, context):
+                if system == prompts.ASSESS:
+                    return {"quality": "partial", "misconception": "", "demonstrated_step": "",
+                            "is_final": False, "reasoning_valid": False,
+                            "conclusion_quote": "", "reasoning_quote": ""}
                 if system == prompts.GUIDE:
                     self.last_context = context
                     return {"question": "Какое правило применимо к каждому слагаемому?"}
@@ -296,8 +300,9 @@ class HandlerTests(unittest.TestCase):
             "text": "Дай ответ", "request_id": str(uuid4()), "expected_version": 0}, headers)
         for folder_path in (base, free):
             session = self.request("POST", folder_path + "/chats", {"task": "Найди производную функции x²"}, headers)[1]
-            status, _ = self.request("POST", f"/api/workspace/chats/{session['id']}/messages", {
-                "text": "Мне нужен вопрос проще", "hint": True, "request_id": str(uuid4()), "expected_version": 0}, headers)
+            route = f"/api/workspace/chats/{session['id']}/messages"
+            status, response = self.request("POST", route, {
+                "text": "Я выделил слагаемые функции", "request_id": str(uuid4()), "expected_version": 0}, headers)
             self.assertEqual(status, 200)
             if folder_path == base:
                 context = model.last_context["study_context"]
@@ -306,6 +311,12 @@ class HandlerTests(unittest.TestCase):
                 self.assertEqual(context["progress"]["chats"], 2)
             else:
                 self.assertNotIn("study_context", model.last_context)
+            model.last_context = None
+            status, simplified = self.request("POST", route, {
+                "text": "Мне нужен вопрос проще", "hint": True, "request_id": str(uuid4()),
+                "expected_version": response["version"]}, headers)
+            self.assertEqual((status, simplified["version"], simplified["difficulty"]), (200, 2, 1))
+            self.assertIsNone(model.last_context)
 
         status, work = self.request("POST", base + "/assessments", {"request_id": str(uuid4())}, headers)
         self.assertEqual(status, 201)

@@ -2,7 +2,7 @@
 
 import re
 
-from app.pedagogy import normalized
+from app.pedagogy import LIMIT_TASK, TRIG_FUNCTION, normalized
 
 
 PLAN_CATALOG = {
@@ -42,14 +42,14 @@ PLAN_CATALOG = {
 def make_plan(task: str) -> dict:
     text = normalized(task)
     topic = "unclassified"
-    if "предел" in text:
+    if LIMIT_TASK.search(text):
         if re.search(r"\)\s*\^|показател\w* степени", text):
             topic = "remarkable"
-        elif re.search(r"\b(?:sin|cos|tg|tan|ctg|cot)\s*\(|синус|косинус|тангенс", text):
+        elif TRIG_FUNCTION.search(text):
             topic = "trigonometric"
         elif re.search(r"√|sqrt|корень|подкоренн", text):
             topic = "radical"
-        elif re.search(r"\^|[a-z]\d|многочлен", text) and "/" in text:
+        elif re.search(r"\^|[a-z]\d|многочлен", text) and ("/" in text or r"\frac" in text):
             topic = "rational"
     return {
         "topic": topic,
