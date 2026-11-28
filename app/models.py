@@ -6,9 +6,54 @@ from datetime import datetime, timezone
 from typing import Literal
 
 
-FINAL_CONCLUSION = re.compile(r"\b(?:предел\s+(?:равен|составляет)|ответ\s*[:=])\s*\S", re.I)
+FINAL_RESULT_MARKER = (
+    r"\b(?:предел\s+(?:равен|составляет)\s+|предел\s+(?=[+−-]?\d|e\s*\^)"
+    r"|ответ\s*[:=]\s*|lim[^=\n]{0,60}=\s*)"
+)
+FINAL_CONCLUSION = re.compile(FINAL_RESULT_MARKER + r"\S", re.I)
 REASONING_CUE = re.compile(r"\b(?:по\s+(?:определени|теорем|свойств|первому|второму)|поскольку|так как|"
                            r"сокращ|разлож|домнож|нормиров|непрерыв)", re.I)
+QUOTE_TOKENS = re.compile(r"\d+[.,]\d+\w*|\w+|[^\w\s]")
+DOUBLE_QUOTES = str.maketrans('«»“”„‟', '""""""')
+TERMINAL_PROSE = {".", ",", ";"}
+MATH_BOUNDARY = frozenset("+-−–⁻⁺±∓*/×÷⋅·^=≠≈<>≤≥∈∉∣|!′″’'\\→√∑∫⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _quote_tokens(text: str) -> list[str]:
+    return QUOTE_TOKENS.findall(text.translate(DOUBLE_QUOTES))
+
+
+def _citation_tokens(quote: str) -> list[str]:
+    excerpt = _quote_tokens(quote)
+    if excerpt and excerpt[-1] in TERMINAL_PROSE:
+        excerpt.pop()
+    if len(excerpt) > 2 and excerpt[0] == excerpt[-1] == '"':
+        excerpt = excerpt[1:-1]
+        if excerpt[-1] in TERMINAL_PROSE:
+            excerpt.pop()
+    return excerpt
+
+
+def _citation_present(quote: str, text: str) -> bool:
+    """Match one contiguous excerpt, allowing only spelling-neutral formatting."""
+    excerpt = _citation_tokens(quote)
+    if not excerpt:
+        return False
+
+    source = _quote_tokens(text)
+    for start in range(len(source) - len(excerpt) + 1):
+        end = start + len(excerpt)
+        if source[start:end] != excerpt:
+            continue
+        before = start - 1
+        if before >= 0 and source[before] == '"':
+            before -= 1
+        if before >= 0 and (source[before] in MATH_BOUNDARY or source[before].casefold() in {"не", "ни", "нет"}):
+            continue
+        if end < len(source) and source[end] in MATH_BOUNDARY:
+            continue
+        return True
+    return False
 
 
 def now() -> str:
@@ -39,6 +84,8 @@ class Session:
     created_at: str = field(default_factory=now)
     learning_plan: dict | None = None
     hint_count: int | None = None
+    scaffold_origin: str = ""
+    scaffold_depth: int = 0
 
     def public(self) -> dict:
         return {
@@ -66,24 +113,46 @@ class Assessment:
     reasoning_quote: str
 
     def cites_student(self, text: str, student_history: list[str]) -> bool:
-        exact_latest = bool(self.conclusion_quote.strip()) and self.conclusion_quote in text
+        return self._quotes_grounded(student_history) and self._cites_student(text)
+
+    def _quotes_grounded(self, student_history: list[str]) -> bool:
+        return all(
+            not quote.strip() or any(_citation_present(quote, message) for message in student_history)
+            for quote in (self.conclusion_quote, self.reasoning_quote)
+        )
+
+    def _cites_student(self, text: str) -> bool:
         explicit_latest = FINAL_CONCLUSION.search(text)
         return (
             self.quality == "correct" and self.reasoning_valid
-            and (exact_latest or explicit_latest is not None)
+            and (_citation_present(self.conclusion_quote, text) or explicit_latest is not None)
             and len(self.reasoning_quote.strip()) >= 8
-            and any(self.reasoning_quote in message for message in student_history)
         )
 
     def should_verify(self, text: str, student_history: list[str]) -> bool:
-        if self.cites_student(text, student_history):
-            return True
         conclusion = FINAL_CONCLUSION.search(text)
+        worked_conclusion = (
+            conclusion is not None and conclusion.start() >= 40
+            and REASONING_CUE.search(text[:conclusion.start()]) is not None
+        )
+        if not self._quotes_grounded(student_history):
+            # A copied result and a written derivation may request independent
+            # verification even when ASSESS rewrote its reasoning excerpt.
+            return (
+                self.quality == "correct" and self.reasoning_valid and worked_conclusion
+                and FINAL_CONCLUSION.search(self.conclusion_quote) is not None
+                and _citation_present(self.conclusion_quote, text)
+            )
+        if self._cites_student(text):
+            return True
+        quoted_reasoning = (
+            len(self.reasoning_quote.strip()) >= 8 and _citation_present(self.reasoning_quote, text)
+            and _citation_tokens(self.reasoning_quote) != _citation_tokens(self.conclusion_quote)
+        )
         # These are routing cues only. The examiner must still validate the whole proof.
         return (
-            self.quality in {"correct", "partial"} and self.reasoning_valid
-            and conclusion is not None and conclusion.start() >= 40
-            and REASONING_CUE.search(text[:conclusion.start()]) is not None
+            self.quality in {"correct", "partial"} and (self.reasoning_valid or quoted_reasoning)
+            and worked_conclusion
         )
 
     @classmethod

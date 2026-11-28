@@ -1,0 +1,911 @@
+{
+  "status": "proposal",
+  "catalog": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v2/topics",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": [
+        {
+          "id": "limits",
+          "title": "Пределы"
+        }
+      ]
+    }
+  },
+  "clarify": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories",
+      "body": {
+        "opening_text": "Хочу изучать математику",
+        "request_id": "topic-open-001"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "status": "needs_topic",
+        "intent": "clarification",
+        "suggested_topics": [
+          {
+            "id": "limits",
+            "title": "Пределы"
+          }
+        ],
+        "question": "Какую тему хочешь изучить или повторить, например пределы?"
+      }
+    }
+  },
+  "start": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories",
+      "body": {
+        "opening_text": "Хочу изучить пределы",
+        "request_id": "topic-open-002"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 0,
+        "status": "diagnosis",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 0,
+          "diagnostic_answered": 0,
+          "level": 1,
+          "exercises_completed": 0,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "answer_diagnostic"
+        ],
+        "diagnostic": {
+          "checkpoint_id": "substitution",
+          "index": 1,
+          "count": 2,
+          "question": "К какому числу приближается x+3, если x стремится к 2?"
+        }
+      }
+    }
+  },
+  "exercise": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "answer_diagnostic",
+        "request_id": "topic-diag-002",
+        "expected_version": 1,
+        "text": "Деление на ноль"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 2,
+        "status": "exercise",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 0,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "reply",
+          "hint"
+        ],
+        "exercise": {
+          "exercise_id": "sample-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "restore_ready": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v2/trajectories/sample-trajectory",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 12,
+        "status": "between_exercises",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 3,
+          "confirmed_subtopic_ids": [
+            "radical",
+            "rational"
+          ]
+        },
+        "assessment_available": true,
+        "allowed_actions": [
+          "next_exercise",
+          "start_assessment"
+        ],
+        "exercise": {
+          "exercise_id": "sample-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "result": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v2/trajectories/sample-trajectory",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 16,
+        "status": "assessment_result",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 3,
+          "confirmed_subtopic_ids": [
+            "radical",
+            "rational"
+          ]
+        },
+        "assessment_available": true,
+        "allowed_actions": [
+          "next_exercise"
+        ],
+        "assessment": {
+          "mode": "assessment",
+          "assessment_id": "example-assessment",
+          "status": "completed",
+          "version": 3,
+          "question_count": 3,
+          "question_index": null,
+          "exercise": null,
+          "allowed_actions": [
+            "review"
+          ],
+          "result": {
+            "score": 2,
+            "max_score": 3,
+            "solved_count": 2,
+            "reasoning": {
+              "verified": 2,
+              "insufficient": 1,
+              "incorrect": 0
+            },
+            "demonstrated_topics": [
+              "rational"
+            ],
+            "weak_topics": [
+              "radical"
+            ],
+            "recommendation": "Повтори область определения и эквивалентные преобразования выражений с корнями."
+          }
+        }
+      }
+    }
+  },
+  "conflict": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "next_exercise",
+        "request_id": "topic-next-001",
+        "expected_version": 11
+      }
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "error": "Версия траектории устарела"
+      }
+    }
+  },
+  "provider_unavailable": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "reply",
+        "request_id": "topic-reply-001",
+        "expected_version": 2,
+        "text": "Попробую подстановку"
+      }
+    },
+    "response": {
+      "status": 503,
+      "body": {
+        "error": "GigaChat временно недоступен. Повторите запрос."
+      }
+    }
+  },
+  "needs_attachment": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories",
+      "body": {
+        "opening_text": "Хочу разобрать лекцию",
+        "request_id": "topic-open-003"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "status": "needs_attachment",
+        "intent": "lecture",
+        "question": "Пришлёшь текст лекции или фрагмент, который хочешь разобрать?"
+      }
+    }
+  },
+  "reply": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "reply",
+        "expected_version": 2,
+        "request_id": "ai05-reply-2",
+        "text": "Мне кажется, при подстановке дробь равна нулю."
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 3,
+        "status": "exercise",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 0,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "reply",
+          "hint"
+        ],
+        "exercise": {
+          "exercise_id": "sample-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            },
+            {
+              "role": "user",
+              "content": "Мне кажется, при подстановке дробь равна нулю."
+            },
+            {
+              "role": "assistant",
+              "content": "Чему равен числитель при подстановке x=6?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "hint": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "hint",
+        "expected_version": 3,
+        "request_id": "ai05-hint-3",
+        "text": "Не понимаю."
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 4,
+        "status": "exercise",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 0,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "reply",
+          "hint"
+        ],
+        "exercise": {
+          "exercise_id": "sample-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            },
+            {
+              "role": "user",
+              "content": "Мне кажется, при подстановке дробь равна нулю."
+            },
+            {
+              "role": "assistant",
+              "content": "Чему равен числитель при подстановке x=6?"
+            },
+            {
+              "role": "user",
+              "content": "Не понимаю."
+            },
+            {
+              "role": "assistant",
+              "content": "Какое значение переменной нужно подставить в числитель?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "allowed_after_completion": {
+    "request": {
+      "method": "GET",
+      "path": "/api/v2/trajectories/sample-trajectory",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 5,
+        "status": "between_exercises",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 1,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "next_exercise"
+        ],
+        "exercise": {
+          "exercise_id": "sample-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 2,
+          "task": "Вычисли предел (x^3+2x−228)/(x−6) при x→6 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            },
+            {
+              "role": "user",
+              "content": "Мне кажется, при подстановке дробь равна нулю."
+            },
+            {
+              "role": "assistant",
+              "content": "Чему равен числитель при подстановке x=6?"
+            },
+            {
+              "role": "user",
+              "content": "Не понимаю."
+            },
+            {
+              "role": "assistant",
+              "content": "Какое значение переменной нужно подставить в числитель?"
+            },
+            {
+              "role": "user",
+              "content": "Разложил многочлен, сократил общий множитель в проколотой окрестности и обосновал переход по непрерывности."
+            },
+            {
+              "role": "assistant",
+              "content": "Как бы ты объяснил ход своего решения другому студенту?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "next_exercise": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "next_exercise",
+        "expected_version": 5,
+        "request_id": "ai05-next_exercise-5"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 6,
+        "status": "exercise",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 1,
+          "confirmed_subtopic_ids": []
+        },
+        "assessment_available": false,
+        "allowed_actions": [
+          "reply",
+          "hint"
+        ],
+        "exercise": {
+          "exercise_id": "sample-next-exercise",
+          "topic": "rational",
+          "subtopic_id": "rational",
+          "difficulty": 1,
+          "task": "Вычисли предел (x^2−49)/(x−7) при x→7 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Какое значение принимает знаменатель при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Какое значение принимает знаменатель при прямой подстановке?"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "start_assessment": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "start_assessment",
+        "expected_version": 12,
+        "request_id": "ai05-start_assessment-12"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 13,
+        "status": "assessment",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 3,
+          "confirmed_subtopic_ids": [
+            "radical",
+            "rational"
+          ]
+        },
+        "assessment_available": true,
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ],
+        "assessment": {
+          "mode": "assessment",
+          "assessment_id": "example-assessment",
+          "status": "active",
+          "version": 0,
+          "question_count": 3,
+          "question_index": 1,
+          "exercise": {
+            "exercise_id": "example-exercise",
+            "topic": "radical",
+            "difficulty": 1,
+            "task": "Вычисли предел (√(36+5x)−6)/x при x→0 без правила Лопиталя. Обоснуй предельный переход."
+          },
+          "allowed_actions": [
+            "submit",
+            "leave"
+          ]
+        }
+      }
+    }
+  },
+  "submit_assessment": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "submit",
+        "expected_version": 13,
+        "request_id": "ai05-submit-13",
+        "exercise_id": "example-exercise",
+        "text": "Я считаю, что предел равен нулю."
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 14,
+        "status": "assessment",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 3,
+          "confirmed_subtopic_ids": [
+            "radical",
+            "rational"
+          ]
+        },
+        "assessment_available": true,
+        "allowed_actions": [
+          "submit",
+          "leave"
+        ],
+        "assessment": {
+          "mode": "assessment",
+          "assessment_id": "example-assessment",
+          "status": "active",
+          "version": 1,
+          "question_count": 3,
+          "question_index": 2,
+          "exercise": {
+            "exercise_id": "sample-assessment-question-2",
+            "topic": "rational",
+            "difficulty": 2,
+            "task": "Вычисли предел (x^3+2x−528)/(x−8) при x→8 без правила Лопиталя. Обоснуй предельный переход."
+          },
+          "allowed_actions": [
+            "submit",
+            "leave"
+          ]
+        }
+      }
+    }
+  },
+  "weak_topic_review": {
+    "request": {
+      "method": "POST",
+      "path": "/api/v2/trajectories/sample-trajectory/actions",
+      "body": {
+        "type": "next_exercise",
+        "expected_version": 16,
+        "request_id": "ai05-next_exercise-16"
+      }
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "trajectory_id": "sample-trajectory",
+        "version": 17,
+        "status": "exercise",
+        "intent": "learn",
+        "topic": {
+          "id": "limits",
+          "title": "Пределы"
+        },
+        "plan": [
+          {
+            "id": "rational",
+            "title": "Рациональные функции"
+          },
+          {
+            "id": "radical",
+            "title": "Иррациональные выражения"
+          },
+          {
+            "id": "trigonometric",
+            "title": "Тригонометрические пределы"
+          },
+          {
+            "id": "remarkable",
+            "title": "Замечательные пределы со степенью"
+          }
+        ],
+        "progress": {
+          "diagnostic_observations": 2,
+          "diagnostic_answered": 2,
+          "level": 2,
+          "exercises_completed": 3,
+          "confirmed_subtopic_ids": [
+            "radical",
+            "rational"
+          ]
+        },
+        "assessment_available": true,
+        "allowed_actions": [
+          "reply",
+          "hint"
+        ],
+        "exercise": {
+          "exercise_id": "sample-weak-topic-exercise",
+          "topic": "radical",
+          "subtopic_id": "radical",
+          "difficulty": 1,
+          "task": "Вычисли предел (√(49+3x)−7)/x при x→0 без правила Лопиталя. Обоснуй предельный переход.",
+          "first_question": "Что получается под корнем при прямой подстановке?",
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Что получается под корнем при прямой подстановке?"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

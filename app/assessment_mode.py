@@ -12,16 +12,22 @@ from uuid import uuid4
 
 from app.assessment_grading import grade_submission
 from app.assessment_tasks import Exercise, generate_exercises
-from app.generated_content import generate_course_exercises, grade_generated, validate_selection
+from app.generated_content import generate_course_exercises, validate_selection
 from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery, task_key
 from app.models import Session, now
 from app.pedagogy import asks_for_answer, normalized
+from app.scaffolding import asks_for_simplification
 from app.store import Conflict, NotFound
 
 
 HELP = re.compile(
     r"^(?:помоги|подскажи|как (?:решить|вычислить)|мож(?:ешь|ете).{0,24}(?:помочь|подсказать))"
     r"|\b(?:дай|покажи|хочу|можно|нужна)\s+(?:мне\s+)?подсказк"
+)
+START_HELP = re.compile(
+    r"(?:как (?:начать|подступиться)(?: (?:решение|решать|эту задачу))?|"
+    r"с чего начать(?: решение)?|какой (?:мой |будет )?(?:первый|следующий) шаг|"
+    r"что (?:мне )?делать дальше)(?:,? если [^?!.=→]{1,100})?[?!.]?"
 )
 RECOMMENDATIONS = {
     "rational": "Повтори разложение на множители и условия сокращения в проколотой окрестности.",
@@ -324,16 +330,16 @@ class AssessmentService:
             exercise = Exercise(**state["exercises"][len(state["grades"])])
             if exercise.exercise_id != exercise_id:
                 raise Conflict("Обновите текущее задание")
-            if hint or HELP.search(normalized(text)) or asks_for_answer(text):
+            utterance = normalized(text)
+            if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
+                    or asks_for_simplification(text) or asks_for_answer(text)):
                 return "Подсказки в проверочной отключены. Можно вернуться к обучению."
-            if exercise.generated:
-                state["grades"].append(grade_generated(self.client, exercise, text))
+            state["grades"].append(grade_submission(self.client, exercise, text))
+            if state.get("generated"):
                 state["submissions"].append(text)
-            else:
-                state["grades"].append(grade_submission(self.client, exercise, text))
             if len(state["grades"]) == len(state["exercises"]):
                 state["status"] = "completed"
-                if exercise.generated:
+                if state.get("generated"):
                     state["submitted_at"] = now()
             return None
 

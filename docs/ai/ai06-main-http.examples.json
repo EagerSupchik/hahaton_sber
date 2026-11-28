@@ -1,0 +1,345 @@
+{
+  "note": "Примеры формы, а не ожидаемые реплики модели. UUID и ключ синтетические.",
+  "main_commit": "535aa91",
+  "main": {
+    "create_session": {
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions",
+        "body": {
+          "scenario_id": "limit-radical",
+          "difficulty": 2
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ.",
+          "scenario_id": "limit-radical",
+          "status": "active",
+          "difficulty": 2,
+          "turn_count": 0,
+          "version": 0,
+          "completed_steps_count": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Что получается под корнем при прямой подстановке?",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            }
+          ],
+          "created_at": "2026-11-28T12:00:00+00:00"
+        }
+      }
+    },
+    "restore_session": {
+      "request": {
+        "method": "GET",
+        "path": "/api/sessions/11111111-1111-4111-8111-111111111111"
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ.",
+          "scenario_id": "limit-radical",
+          "status": "active",
+          "difficulty": 2,
+          "turn_count": 0,
+          "version": 0,
+          "completed_steps_count": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Что получается под корнем при прямой подстановке?",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            }
+          ],
+          "created_at": "2026-11-28T12:00:00+00:00"
+        }
+      }
+    },
+    "hint_shape": {
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions/11111111-1111-4111-8111-111111111111/messages",
+        "body": {
+          "text": "Мне нужен вопрос проще",
+          "hint": true,
+          "request_id": "ai06-example-message-0",
+          "expected_version": 0
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ.",
+          "scenario_id": "limit-radical",
+          "status": "active",
+          "difficulty": 1,
+          "turn_count": 1,
+          "version": 1,
+          "completed_steps_count": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Что получается под корнем при прямой подстановке?",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            },
+            {
+              "role": "user",
+              "content": "Мне нужен вопрос проще",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            },
+            {
+              "role": "assistant",
+              "content": "Какое значение переменной нужно подставить?",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            }
+          ],
+          "created_at": "2026-11-28T12:00:00+00:00"
+        }
+      }
+    },
+    "generate_task": {
+      "request": {
+        "method": "POST",
+        "path": "/api/ai/tasks",
+        "body": {
+          "topic": "limits",
+          "difficulty": 2
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "exercise_id": "33333333-3333-4333-8333-333333333333",
+          "title": "Предел выражения с корнем",
+          "topic": "limits",
+          "difficulty": 2,
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ."
+        }
+      }
+    },
+    "start_assessment": {
+      "request": {
+        "method": "POST",
+        "path": "/api/ai/assessments",
+        "headers": {
+          "X-Study-Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        },
+        "body": {
+          "topic": "limits",
+          "difficulty": 2,
+          "request_id": "ai06-example-test-01"
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "mode": "assessment",
+          "assessment_id": "22222222-2222-4222-8222-222222222222",
+          "status": "active",
+          "version": 0,
+          "question_count": 3,
+          "question_index": 1,
+          "exercise": {
+            "exercise_id": "33333333-3333-4333-8333-333333333333",
+            "title": "Предел выражения с корнем",
+            "topic": "limits",
+            "difficulty": 2,
+            "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ."
+          },
+          "allowed_actions": [
+            "submit",
+            "leave"
+          ],
+          "topic": "limits"
+        }
+      }
+    },
+    "submit_assessment": {
+      "request": {
+        "method": "POST",
+        "path": "/api/ai/assessments/22222222-2222-4222-8222-222222222222/submissions",
+        "headers": {
+          "X-Study-Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        },
+        "body": {
+          "exercise_id": "33333333-3333-4333-8333-333333333333",
+          "text": "Предел равен половине.",
+          "request_id": "ai06-example-submission-0",
+          "expected_version": 0
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "mode": "assessment",
+          "assessment_id": "22222222-2222-4222-8222-222222222222",
+          "status": "active",
+          "version": 1,
+          "question_count": 3,
+          "question_index": 2,
+          "exercise": {
+            "exercise_id": "44444444-4444-4444-8444-444444444444",
+            "title": "Рациональный предел",
+            "topic": "limits",
+            "difficulty": 2,
+            "task": "Вычисли предел (x²−25)/(x−5) при x→5. Обоснуй ответ."
+          },
+          "allowed_actions": [
+            "submit",
+            "leave"
+          ],
+          "topic": "limits"
+        }
+      }
+    },
+    "restore_assessment_result": {
+      "request": {
+        "method": "GET",
+        "path": "/api/ai/assessments/22222222-2222-4222-8222-222222222222",
+        "headers": {
+          "X-Study-Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "mode": "assessment",
+          "assessment_id": "22222222-2222-4222-8222-222222222222",
+          "status": "completed",
+          "version": 3,
+          "question_count": 3,
+          "question_index": null,
+          "exercise": null,
+          "allowed_actions": [
+            "review"
+          ],
+          "topic": "limits",
+          "result": {
+            "score": 2,
+            "max_score": 3,
+            "solved_count": 2,
+            "reasoning": {
+              "verified": 2,
+              "insufficient": 1,
+              "incorrect": 0
+            },
+            "demonstrated_topics": [],
+            "weak_topics": [
+              "limits"
+            ],
+            "recommendation": "Разбери задания, в которых не удалось обосновать вывод.",
+            "submitted_at": "2026-11-28T12:00:00+00:00",
+            "evidence": [
+              {
+                "question_id": "33333333-3333-4333-8333-333333333333",
+                "topic_id": "limits",
+                "correct": false
+              },
+              {
+                "question_id": "44444444-4444-4444-8444-444444444444",
+                "topic_id": "limits",
+                "correct": true
+              },
+              {
+                "question_id": "55555555-5555-4555-8555-555555555555",
+                "topic_id": "limits",
+                "correct": true
+              }
+            ],
+            "reviews": [
+              {
+                "exercise": {
+                  "exercise_id": "33333333-3333-4333-8333-333333333333",
+                  "title": "Предел выражения с корнем",
+                  "topic": "limits",
+                  "difficulty": 2,
+                  "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ."
+                },
+                "submission": "Предел равен половине.",
+                "status": "insufficient_reasoning"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "review_task": {
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions",
+        "body": {
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ."
+        }
+      },
+      "response": {
+        "status": 201,
+        "body": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ.",
+          "scenario_id": null,
+          "status": "active",
+          "difficulty": 2,
+          "turn_count": 0,
+          "version": 0,
+          "completed_steps_count": 0,
+          "messages": [
+            {
+              "role": "assistant",
+              "content": "Что получается под корнем при прямой подстановке?",
+              "created_at": "2026-11-28T12:00:00+00:00"
+            }
+          ],
+          "created_at": "2026-11-28T12:00:00+00:00"
+        }
+      }
+    }
+  },
+  "after_ai06_integration": {
+    "assessment_help_keeps_current_question": {
+      "request": {
+        "method": "POST",
+        "path": "/api/ai/assessments/22222222-2222-4222-8222-222222222222/submissions",
+        "headers": {
+          "X-Study-Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        },
+        "body": {
+          "exercise_id": "33333333-3333-4333-8333-333333333333",
+          "text": "Как начать, если я забыл способ?",
+          "request_id": "ai06-example-submission-0",
+          "expected_version": 0
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "mode": "assessment",
+          "assessment_id": "22222222-2222-4222-8222-222222222222",
+          "status": "active",
+          "version": 0,
+          "question_count": 3,
+          "question_index": 1,
+          "exercise": {
+            "exercise_id": "33333333-3333-4333-8333-333333333333",
+            "title": "Предел выражения с корнем",
+            "topic": "limits",
+            "difficulty": 2,
+            "task": "Вычисли предел (√(1+x)−1)/x при x→0 без правила Лопиталя. Обоснуй ответ."
+          },
+          "allowed_actions": [
+            "submit",
+            "leave"
+          ],
+          "topic": "limits",
+          "notice": "Подсказки в проверочной отключены. Можно вернуться к обучению."
+        }
+      }
+    }
+  },
+  "proposal_for_trajectory": "topic-proposal.examples.json"
+}

@@ -5,7 +5,7 @@ from uuid import uuid4
 from app.assessment_tasks import Exercise
 from app.gigachat import ProviderFormatError
 from app.pedagogy import normalized
-from app.prompts import GENERATE_COURSE, GRADE_COURSE, VERIFY_COURSE
+from app.prompts import GENERATE_COURSE, VERIFY_COURSE
 
 TOPICS = {
     "limits": "пределы функций",
@@ -61,12 +61,3 @@ def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, 
         except ProviderFormatError:
             continue
     raise ProviderFormatError("Не удалось получить проверенные задания от GigaChat. Попробуйте ещё раз.")
-
-
-def grade_generated(client, exercise, text):
-    verdict = client.complete_json(GRADE_COURSE, {"task": exercise.task, "answer": exercise.answer,
-                                           "criteria": exercise.criteria, "student": text})
-    status = verdict.get("status") if set(verdict) == {"status"} else None
-    if not isinstance(status, str) or status not in {"verified", "insufficient_reasoning", "incorrect"}:
-        raise ProviderFormatError("Некорректный вердикт проверочной. Попробуйте повторить отправку.")
-    return status

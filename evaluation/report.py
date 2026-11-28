@@ -185,6 +185,7 @@ def markdown(run):
             ("Локальная проверка конкретности и повторов", "pedagogy_rejected", "guide_candidates"),
             ("Отказ AUDIT", "audit_rejected", "audit_calls"),
             ("Запасной вопрос", "fallback", "replies"),
+            ("Упрощение по предпосылке", "scaffold", "replies"),
             ("Локальное перенаправление прямого запроса", "direct_redirect", "replies"),
             ("Общие шаблоны исходной версии", "legacy_generic_replies", "active_replies"),
             ("Повтор вопроса", "repeated_questions", "repetition_observed"),
