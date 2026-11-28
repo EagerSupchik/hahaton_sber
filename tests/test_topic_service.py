@@ -37,7 +37,7 @@ class Model:
             }
         if system == prompts.AUDIT:
             return {"safe": True, "reason": "ok"}
-        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+        if system == prompts.GUIDE:
             q = ("Почему нельзя делить на ноль?" if context.get("hint")
                  else "Что происходит со знаменателем при приближении к точке?")
             return {"question": q}
@@ -129,12 +129,12 @@ class TopicServiceTests(unittest.TestCase):
         _, state = self.issue()
         action = self.args(state)
         self.client.offline = True
-        with self.assertRaises(ProviderError):
-            self.topic.reply("alice", state["trajectory_id"], text="Пробую подстановку", **action)
-        self.assertEqual(self.topic.get("alice", state["trajectory_id"]), state)
+        fallback = self.topic.reply("alice", state["trajectory_id"], text="Пробую подстановку", **action)
+        self.assertEqual(self.topic.get("alice", state["trajectory_id"]), fallback)
+        self.assertEqual(fallback["exercise"]["messages"][-1]["role"], "assistant")
         self.client.offline = False
-        recovered = self.topic.reply("alice", state["trajectory_id"], text="Пробую подстановку", **action)
-        self.assertEqual(recovered["version"], state["version"] + 1)
+        recovered = self.topic.reply("alice", state["trajectory_id"], text="Пробую подстановку", **self.args(fallback))
+        self.assertEqual(recovered["version"], state["version"] + 2)
 
     def test_adaptive_exercises_readiness_and_assessment_are_separate(self):
         _, state = self.issue()

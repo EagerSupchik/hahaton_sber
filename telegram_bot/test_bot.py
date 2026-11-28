@@ -51,7 +51,7 @@ class TestBot(unittest.TestCase):
             return {"valid": True}
         if system == prompts.AUDIT:
             return {"safe": True, "reason": "ok"}
-        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+        if system == prompts.GUIDE:
             if context.get("turn_kind") == "opening":
                 return {"question": OPENING}
             if context.get("turn_kind") == "scaffold":
@@ -126,17 +126,17 @@ class TestBot(unittest.TestCase):
         self.assertEqual(after.turn_count, 2)
         self.assertIsNotNone(after.learning_plan)
 
-    def test_provider_failure_preserves_turn_and_user_can_retry(self):
+    def test_provider_failure_saves_a_question_and_allows_continuation(self):
         self.send(1, 1, "/task 1")
         self.model.complete_json.side_effect = ProviderError("private detail")
         attempt = "Подставлю значение переменной в числитель."
         result = self.send(1, 2, attempt)
-        self.assertIn("недоступен", result)
+        self.assertIn("под корнем", result)
         self.assertNotIn("private detail", result)
-        self.assertEqual(self.session(1).turn_count, 0)
+        self.assertEqual(self.session(1).turn_count, 1)
         self.model.complete_json.side_effect = self.complete_json
         self.assertEqual(self.send(1, 3, attempt), QUESTION)
-        self.assertEqual(self.session(1).turn_count, 1)
+        self.assertEqual(self.session(1).turn_count, 2)
 
     def test_unacknowledged_tutor_turn_is_replayed_from_receipt(self):
         self.send(1, 1, "/task 1")
@@ -180,8 +180,8 @@ class TestBot(unittest.TestCase):
         self.assertNotEqual(simpler, different)
         self.assertNotIn("x = 4", simpler)
         session = self.session(1)
-        self.assertEqual(session.last_question, different)
-        self.assertEqual([message.role for message in session.messages[-2:]], ["user", "guidance"])
+        self.assertEqual(session.last_question, simpler)
+        self.assertEqual([message.role for message in session.messages[-2:]], ["user", "assistant"])
         self.assertEqual(session.messages[-2].content, "не знаю, помоги")
         self.assertEqual(session.messages[-1].content, simpler)
 
@@ -197,7 +197,7 @@ class TestBot(unittest.TestCase):
                 return {**self.complete_json(system, context), "demonstrated_step": "Подставил число в знаменатель"}
             if system == prompts.AUDIT:
                 return self.complete_json(system, context)
-            if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+            if system == prompts.GUIDE:
                 self.assertEqual(context["student"], attempt)
                 self.assertEqual(context["scaffold_return_goal"], original)
                 self.assertFalse(context["hint"])
@@ -216,7 +216,7 @@ class TestBot(unittest.TestCase):
         def reject(system, context):
             if system == prompts.AUDIT:
                 return {"safe": True, "reason": "ok"}
-            if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+            if system == prompts.GUIDE:
                 return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else ""}
             return {**self.complete_json(system, context), "quality": "incorrect"}
 

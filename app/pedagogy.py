@@ -51,17 +51,9 @@ CHAINED_ACTIONS = re.compile(
     r"\b[^?]{0,120}\s+и\s+(?:запишешь|вычислишь|упростишь|сократишь|записать|вычислить|упростить|сократить)\b"
 )
 
-PRESCRIBED_STEP = re.compile(
-    r"\b(?:нужно|можно|надо|следует|достаточно|предлагаю|сначала)\s+"
-    r"(?:разлож\w*|домнож\w*|сократ\w*|рационализ\w*|продифференцир\w*|логарифмир\w*)\b"
-)
 OUTCOME_WORD = re.compile(
     r"\b(?:нол[ьяюеем]+|нул\w*|единиц[ауеыой]+|половин\w*|"
     r"(?:не)?(?:положительн|отрицательн)\w*)\b"
-)
-DIFFERENTIABILITY_CLAIM = re.compile(
-    r"\b(?:производная существует|дифференцируема)\b.{0,45}\bобласт\w* определени\w*|"
-    r"\b(?:задает|определяет) област\w*.{0,35}\bпроизводная существует\b"
 )
 ANSWER_CLAIM = re.compile(
     r"(?:^|[.!?]\s+)(?:(?:итак|значит|следовательно)[,:]?\s+)?"
@@ -193,27 +185,6 @@ def reply_parts(reply: str) -> tuple[str, str]:
     return (explanation + ".", question) if separator else ("", reply)
 
 
-def explanation_structure_rejection(explanation: str) -> str | None:
-    if (not 4 <= len(explanation) <= 280 or not explanation.endswith(".") or explanation.count(".") > 3
-            or any(not re.search(r"[а-яё]", sentence, re.I) for sentence in explanation[:-1].split("."))):
-        return "explanation_shape"
-    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in explanation):
-        return "control_character"
-    if re.search(r"[<>`$\\|{}\[\]?!;:∫∑]", explanation):
-        return "explanation_shape"
-    # The question can quote notation from the task. Explanations use prose.
-    if re.search(r"\d|[√=+*/^→−≈≠≤≥×÷]|\b[a-zα-ω]-[a-zα-ω]\b", explanation, re.I):
-        return "explanation_notation"
-    candidate = normalized(explanation)
-    if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)", candidate):
-        return "explicit_statement"
-    if (OUTCOME_WORD.search(candidate) or PRESCRIBED_STEP.search(candidate)
-            or DIFFERENTIABILITY_CLAIM.search(candidate)
-            or any(method.search(candidate) for method in PRESCRIBED_METHODS + PRESCRIBED_STEPS)):
-        return "explanation_step"
-    return None
-
-
 GENERIC_QUESTIONS = re.compile(
     r"(?:что (?:ты )?(?:думаешь|дальше)|что (?:нужно|можно) сделать дальше|"
     r"какой (?:будет |твой )?следующий шаг|как (?:ты )?(?:начнешь|продолжишь)|"
@@ -240,5 +211,83 @@ def question_focus_key(question: str) -> str:
     return text
 
 
+FALLBACK_QUESTIONS = {
+    "radical": (
+        "Что получается под корнем при прямой подстановке?",
+        "Какое значение принимает знаменатель при прямой подстановке?",
+        "Что в числителе зависит от подкоренного выражения?",
+        "При каких близких к точке значениях переменной определён корень?",
+    ),
+    "trigonometric": (
+        "К какому значению приближается аргумент тригонометрической функции?",
+        "Как меняется знаменатель при приближении к указанной точке?",
+        "Как связаны аргумент тригонометрической функции и переменная в условии?",
+    ),
+    "power": (
+        "К какому значению приближается основание степени?",
+        "Что происходит с показателем степени при приближении к указанной точке?",
+        "Как можно исследовать основание и показатель по отдельности?",
+    ),
+    "fraction": (
+        "Какое значение принимает знаменатель при прямой подстановке?",
+        "Что получается в числителе при подстановке указанного значения?",
+        "При каких значениях переменной знаменатель обращается в ноль?",
+        "Какие значения переменной можно рассматривать рядом с указанной точкой?",
+    ),
+    "limit": (
+        "К какому значению приближается переменная по условию предела?",
+        "Что происходит с выражением при подстановке указанного значения?",
+        "При каких близких значениях переменной выражение определено?",
+    ),
+    "other": (
+        "Какое ограничение из условия важно проверить в твоём рассуждении?",
+        "Какие данные из условия уже можно использовать в твоём рассуждении?",
+        "Как ты можешь проверить первое применённое свойство?",
+        "Что нужно обосновать перед следующим переходом?",
+    ),
+}
+
 LIMIT_TASK = re.compile(r"\bпредел\w*|\blim(?=\s|_|[({]|$)")
 TRIG_FUNCTION = re.compile(r"(?:\\|\b)(?:sin|cos|tg|tan|ctg|cot)(?=\s*[(\[{]|\s|\\)|синус|косинус|тангенс")
+
+
+def safe_fallback(task: str, previous_questions: list[str], student: str = "", *, hint: bool = False) -> str:
+    """Choose a fresh, static question about the structure, without echoing user data."""
+    task = normalized(task)
+    fraction = any(mark in task for mark in ("/", r"\frac", "знаменател", "дроб"))
+    if not LIMIT_TASK.search(task):
+        kind = "other"
+    elif fraction and re.search(r"√|sqrt|корень|подкоренн", task):
+        kind = "radical"
+    elif TRIG_FUNCTION.search(task):
+        kind = "trigonometric"
+    elif re.search(r"\)\s*\^|основание степени|показатель степени", task):
+        kind = "power"
+    elif fraction:
+        kind = "fraction"
+    else:
+        kind = "limit"
+    options = FALLBACK_QUESTIONS[kind]
+    if hint and kind == "radical" and previous_questions and "числител" in normalized(previous_questions[-1]):
+        options = ("Что в числителе находится под знаком корня?",) + options
+    student = normalized(student)
+    zero_over_zero = fraction and (re.search(r"\b(?:0|ноль|нуль)\s*(?:/|на)\s*(?:0|ноль|нуль)\b", student) or (
+        "нул" in student and "числител" in student and "знаменател" in student
+    ))
+    if kind != "other":
+        if kind == "power" and re.search(r"замен|ввел|введ", student):
+            options = ("Какой вид имеет показатель после твоей замены переменной?",) + options
+        elif re.search(r"домнож", student):
+            options = ("Как проверить, что домножение сохраняет значение исходной дроби?",) + options
+        elif re.search(r"сокращ|общий множител", student):
+            options = ("При каких значениях переменной допустимо твоё сокращение?",) + options
+        elif zero_over_zero:
+            options = (
+                "Что мешает определить предел по результату этой подстановки?",
+                "Что можно исследовать у дроби при ненулевых значениях рядом с точкой?",
+                "Как связаны значение дроби в точке и её поведение рядом с точкой?",
+            )
+    if not zero_over_zero and kind in {"radical", "trigonometric", "power", "fraction"}:
+        options += FALLBACK_QUESTIONS["limit"]
+    last_seen = {question_focus_key(question): index for index, question in enumerate(previous_questions)}
+    return min(options, key=lambda question: last_seen.get(question_focus_key(question), -1))

@@ -49,7 +49,7 @@ class GigaChatTests(unittest.TestCase):
         format_ = json.loads(request.data)["response_format"]
         self.assertTrue(format_["strict"])
         self.assertEqual(format_["type"], "json_schema")
-        self.assertEqual(format_["schema"]["required"], ["explanation", "question"])
+        self.assertEqual(format_["schema"]["required"], ["question"])
         self.assertFalse(format_["schema"]["additionalProperties"])
 
     def test_legacy_model_is_migrated_only_for_official_endpoint(self):
@@ -74,12 +74,6 @@ class GigaChatTests(unittest.TestCase):
         self.assertEqual(self.client.complete_json(prompts.GUIDE, {}), {"question": text})
         with self.assertRaises(ProviderFormatError):
             self.client.complete_json(prompts.ASSESS, {})
-
-    def test_recovery_accepts_a_plain_text_hint_without_question_mark(self):
-        text = "Проверь, что можно узнать о дроби рядом с точкой."
-        self.client._opener.open.side_effect = [self.token(), completion(text)]
-        reply = self.client.complete_json(prompts.RECOVER_GUIDE, {})
-        self.assertEqual(reply, {"explanation": text, "question": ""})
 
     def test_network_failure_is_sanitized(self):
         self.client._opener.open.side_effect = URLError("secret token test-key")

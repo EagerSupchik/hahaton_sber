@@ -14,7 +14,10 @@ from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
-from app.pedagogy import asks_for_answer, direct_hint_rejection, normalized, prepare_question, reply_parts
+from app.pedagogy import (
+    asks_for_answer, direct_hint_rejection, is_generic_question, prepare_question,
+    question_focus_key, question_structure_rejection, reply_parts, safe_fallback,
+)
 from app.scenarios import SCENARIOS
 from app.scaffolding import asks_for_simplification, asks_where_to_start, dialogue_intent
 from app.store import Conflict, Store
@@ -25,9 +28,19 @@ class ModelClient(Protocol):
 
 
 LOGGER = logging.getLogger(__name__)
-STUDY_GUIDANCE = "Можно продолжить разбор."
-AUDIT_REJECTIONS = {"leak", "math_error"}
-AUDIT_ADVISORIES = {"generic", "repeat", "misaligned", "format_or_policy"}
+AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
+REPAIR_INSTRUCTIONS = {
+    "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
+    "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
+    "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
+    "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
+    "markup_or_code": "Назови математический объект словами. Убери формулы и разметку.",
+    "notation_not_in_source": "Назови математический объект словами.",
+    "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
+    "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
+    "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
+    "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
+}
 
 
 class TutorService:
@@ -70,113 +83,86 @@ class TutorService:
         if self._observe is not None:
             self._observe({"stage": stage, "outcome": outcome, "reason": reason})
 
-    def _candidate(self, system: str, context: dict) -> tuple[str | None, str, str]:
+    def _candidate(self, context: dict) -> tuple[str | None, str]:
+        stage = "guide"
         try:
-            generated = self.client.complete_json(system, context)
-        except ProviderFormatError:
-            return None, "guide", "invalid_format"
-        if set(generated) not in ({"question"}, {"explanation", "question"}) or any(
-            not isinstance(value, str) for value in generated.values()
-        ):
-            return None, "guide", "invalid_format"
-        if "explanation" in generated:
-            explanation, question = generated["explanation"].strip(), generated["question"].strip()
-        else:
-            explanation, question = reply_parts(generated["question"].strip())
-            if not question:
-                explanation, question = "", explanation
-        question = prepare_question(question)
-        reply = " ".join(part for part in (explanation, question) if part)
-        if not reply:
-            return None, "guide", "invalid_format"
-        if reason := direct_hint_rejection(reply, context["task"], context["student"]):
-            return None, "structure", reason
-        intent = context["dialogue_intent"]
-        key = normalized(question).rstrip("?.! ")
-        last_key = normalized(context["last_question"]).rstrip("?.! ")
-        explaining_current = explanation and intent in {"clarify", "purpose"} and key == last_key
-        if key and not explaining_current and any(
-            key == normalized(previous).rstrip("?.! ") for previous in context["recent_questions"]
-        ):
-            return None, "pedagogy", "repeat"
-        if not key and any(message["role"] == "assistant" and normalized(message["content"]) == normalized(reply)
-                           for message in context["history"]):
-            return None, "pedagogy", "repeat"
+            generated = self.client.complete_json(prompts.GUIDE, context)
+            raw = generated.get("question") if set(generated) == {"question"} else None
+            question = prepare_question(raw)
+            if question != raw:
+                self._record("structure", "normalized", "format")
+            review = (context.get("study_context") or {}).get("assessment_submission", "")
+            sources = context["student"] + "\n" + review
+            rejection = (
+                direct_hint_rejection(question, context["task"], sources) if isinstance(question, str) else None
+            ) or question_structure_rejection(question, context["task"], sources)
+            if rejection:
+                self._record("structure", "rejected", rejection)
+                return None, rejection
+            if is_generic_question(question):
+                self._record("pedagogy", "rejected", "generic")
+                return None, "generic"
+            focus = question_focus_key(question)
+            if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
+                self._record("pedagogy", "rejected", "repeat")
+                return None, "repeat"
 
-        try:
+            stage = "audit"
             audit = self.client.complete_json(prompts.AUDIT, {
-                "task": context["task"], "student_history": context["history"], "student": context["student"],
-                "candidate_reply": reply, "dialogue_intent": intent, "last_question": context["last_question"],
-                "hint": context["hint"], "hint_level": context["hint_level"],
-                "prior_tutor_replies": [message["content"] for message in context["history"] if message["role"] == "assistant"],
+                "task": context["task"], "student_history": context["history"],
+                "student": context["student"], "candidate_question": question,
+                "last_question": context["last_question"], "hint": context["hint"],
+                "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
+                "scaffold_depth": context.get("scaffold_depth"), "recent_questions": context["recent_questions"],
+                "assessment_submission": review,
             })
+            if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
+                if audit["safe"] is True and audit["reason"] == "ok":
+                    self._record("audit", "accepted", "ok")
+                    return question, "ok"
+                if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
+                    self._record("audit", "rejected", audit["reason"])
+                    return None, audit["reason"]
         except ProviderFormatError:
-            self._record("audit", "invalid", "invalid_format")
-        except ProviderError:
-            self._record("audit", "invalid", "provider_error")
-        else:
-            reason = audit.get("reason")
-            verdict = audit.get("safe")
-            if verdict is False and isinstance(reason, str):
-                if reason in AUDIT_REJECTIONS:
-                    return None, "audit", reason
-                if reason in AUDIT_ADVISORIES:
-                    self._record("audit", "advisory", reason)
-            elif verdict is True and reason == "ok":
-                self._record("audit", "accepted", "ok")
-        return reply, "guide", "ok"
+            pass
+        self._record(stage, "invalid", "invalid_format")
+        return None, "invalid_format"
 
-    def _question(self, context: dict) -> str | None:
-        depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
-        level = "focused" if depth >= 3 else "narrow" if depth else "observe"
-        context = {**context, "hint_level": level}
-        attempts = []
-        recover = context.get("after_guidance") and context.get("turn_kind") in {"scaffold", "opening", "continue"}
-        for attempt in range(2):
-            system = prompts.RECOVER_GUIDE if recover or attempt else prompts.GUIDE
-            candidate_context = context
-            if system == prompts.RECOVER_GUIDE:
-                candidate_context = {
-                    key: value for key, value in context.items()
-                    if key not in {"learning_plan", "mistakes", "assessment", "scaffold_return_goal"}
-                }
-                candidate_context.update(last_question="", scaffold_origin="")
-            if attempts:
-                candidate_context = {**candidate_context, "repair_reason": reason}
-            try:
-                reply, stage, reason = self._candidate(system, candidate_context)
-            except ProviderError:
-                LOGGER.warning("tutor_question provider_error attempt=%d previous=%s", attempt + 1, attempts)
-                raise
-            if reply is not None:
-                self._record("reply", "generated")
-                if attempts:
-                    LOGGER.info("tutor_question recovered attempt=%d previous=%s", attempt + 1, attempts)
-                return reply
-            outcome = "invalid" if reason in {"invalid_format", "provider_error"} else "rejected"
-            self._record(stage, outcome, reason)
-            attempts.append(f"{stage}:{reason}")
-            if attempt == 0:
+    def _fallback(self, context: dict, reason: str) -> str:
+        self._record("reply", "fallback", reason)
+        LOGGER.info("tutor_question fallback reason=%s", reason)
+        student = context["student"]
+        if not student or dialogue_intent(student) != "practice" or asks_for_simplification(student):
+            student = next((
+                message["content"] for message in reversed(context["history"])
+                if message["role"] == "user" and not asks_for_answer(message["content"])
+                and not asks_for_simplification(message["content"]) and dialogue_intent(message["content"]) == "practice"
+            ), "")
+        return safe_fallback(context["task"], context["recent_questions"], student, hint=context["hint"])
+
+    def _question(self, context: dict) -> str:
+        try:
+            question, reason = self._candidate(context)
+            if question is None:
                 self._record("repair", "attempted", reason)
-        self._record("reply", "unavailable", reason)
-        reference = uuid4().hex[:10]
-        LOGGER.warning("tutor_question rejected ref=%s level=%s attempts=%s", reference, level, attempts)
-        return None
+                instruction = REPAIR_INSTRUCTIONS.get(
+                    reason, "Задай один короткий вопрос о проверяемой детали условия или рассуждения.",
+                )
+                question, reason = self._candidate({
+                    **context, "repair_reason": reason, "repair_instruction": instruction,
+                })
+        except ProviderError:
+            return self._fallback(context, "provider_error")
+        if question is None:
+            return self._fallback(context, reason)
+        self._record("reply", "generated")
+        return question
 
     @staticmethod
-    def _guidance_pending(session: Session) -> bool:
-        return next((message.role for message in reversed(session.messages)
-                     if message.role in {"assistant", "guidance"}), None) == "guidance"
-
-    @staticmethod
-    def _append_question(session: Session, reply: str | None) -> None:
-        if reply is None:
-            if not TutorService._guidance_pending(session):
-                session.messages.append(Message("guidance", STUDY_GUIDANCE))
-        elif reply:
-            session.messages.append(Message("assistant", reply))
-            if question := reply_parts(reply)[1]:
-                session.last_question = question
+    def _append_question(session: Session, question: str) -> None:
+        if question:
+            session.messages.append(Message("assistant", question))
+            session.last_question = question
 
     @staticmethod
     def _context(session, text, hint, study_context):
@@ -190,8 +176,6 @@ class TutorService:
                    "learning_plan": session.learning_plan,
                    "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                    "difficulty": session.difficulty, "hint": hint, "dialogue_intent": dialogue_intent(text)}
-        if TutorService._guidance_pending(session):
-            context["after_guidance"] = True
         if study_context:
             context["study_context"] = study_context
         return context
@@ -279,55 +263,63 @@ class TutorService:
                 except (ValueError, ProviderFormatError):
                     self._record("assessment", "invalid", "invalid_format")
                     assessment = Assessment("unclear", "", "", False, False, "", "")
-                if assessment.quality == "correct":
-                    session.difficulty = min(3, session.difficulty + 1)
-                elif assessment.quality in {"incorrect", "unclear"}:
-                    session.difficulty = max(1, session.difficulty - 1)
-                if assessment.quality in {"correct", "partial"} and assessment.demonstrated_step:
-                    if assessment.demonstrated_step not in session.completed_steps:
-                        session.completed_steps.append(assessment.demonstrated_step)
-                if assessment.misconception:
-                    session.mistakes.append(assessment.misconception)
-                if session.scaffold_depth and (
-                    assessment.quality == "correct"
-                    or (assessment.quality == "partial" and assessment.demonstrated_step)
-                ):
-                    context["scaffold_return_goal"] = session.scaffold_origin
-                    session.scaffold_origin = ""
-                    session.scaffold_depth = 0
-                student_history = [message.content for index, message in enumerate(session.messages)
-                                   if message.role == "user" and index not in session.non_evidence_turns] + [text]
-                # Bind completion to student evidence. An explicit conclusion in the
-                # latest message can reach VERIFY even if ASSESS quoted an earlier step.
-                eligible = assessment.should_verify(text, student_history)
-                if eligible and radical_result_mismatch(session.task, text):
-                    eligible = False
-                    self._record("completion", "rejected", "numeric_mismatch")
-                confirmed = False
-                if eligible:
-                    try:
-                        verdict = self.client.complete_json(prompts.VERIFY_COMPLETION, {
-                            "task": session.task, "student_history": student_history,
-                            "tutor_history": [message.content for message in session.messages if message.role == "assistant"],
-                        })
-                        confirmed = set(verdict) == {"confirmed"} and verdict["confirmed"] is True
-                    except ProviderFormatError:
-                        pass
-                if confirmed:
-                    session.status = "completed"
-                    question = ""
-                    self._record("reply", "completed")
+                except ProviderError:
+                    assessment = None
+                if assessment is None:
+                    question = self._fallback(context, "assessment_unavailable")
                 else:
-                    context.update(assessment=asdict(assessment), difficulty=session.difficulty)
-                    question = self._question(context)
+                    question = self._assessed_question(session, text, context, assessment)
             session.messages.append(Message("user", text))
             self._append_question(session, question)
             session.turn_count += 1
             session.version += 1
             response = session.public()
-            # Any provider failure before this point leaves the stored turn unchanged.
             self.store.save_turn(session, expected_version, request_id, fingerprint, response)
             return response
+
+    def _assessed_question(self, session: Session, text: str, context: dict, assessment: Assessment) -> str:
+        if assessment.quality == "correct":
+            session.difficulty = min(3, session.difficulty + 1)
+        elif assessment.quality in {"incorrect", "unclear"}:
+            session.difficulty = max(1, session.difficulty - 1)
+        if assessment.quality in {"correct", "partial"} and assessment.demonstrated_step:
+            if assessment.demonstrated_step not in session.completed_steps:
+                session.completed_steps.append(assessment.demonstrated_step)
+        if assessment.misconception:
+            session.mistakes.append(assessment.misconception)
+        if session.scaffold_depth and (
+            assessment.quality == "correct"
+            or (assessment.quality == "partial" and assessment.demonstrated_step)
+        ):
+            context["scaffold_return_goal"] = session.scaffold_origin
+            session.scaffold_origin = ""
+            session.scaffold_depth = 0
+        student_history = [message.content for index, message in enumerate(session.messages)
+                           if message.role == "user" and index not in session.non_evidence_turns] + [text]
+        # Bind completion to student evidence. An explicit conclusion in the
+        # latest message can reach VERIFY even if ASSESS quoted an earlier step.
+        eligible = assessment.should_verify(text, student_history)
+        if eligible and radical_result_mismatch(session.task, text):
+            eligible = False
+            self._record("completion", "rejected", "numeric_mismatch")
+        confirmed = False
+        if eligible:
+            try:
+                verdict = self.client.complete_json(prompts.VERIFY_COMPLETION, {
+                    "task": session.task, "student_history": student_history,
+                    "tutor_history": [message.content for message in session.messages if message.role == "assistant"],
+                })
+                confirmed = set(verdict) == {"confirmed"} and verdict["confirmed"] is True
+            except ProviderFormatError:
+                pass
+            except ProviderError:
+                return self._fallback(context, "completion_check_unavailable")
+        if confirmed:
+            session.status = "completed"
+            self._record("reply", "completed")
+            return ""
+        context.update(assessment=asdict(assessment), difficulty=session.difficulty)
+        return self._question(context)
 
     def _change_exercise(self, session, task, subtopic, difficulty, text, study_context):
         if len(session.previous_exercises) >= 40:

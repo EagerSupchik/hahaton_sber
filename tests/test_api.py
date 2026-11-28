@@ -29,7 +29,7 @@ class QuestionModel:
     def complete_json(self, system, context):
         if system == prompts.AUDIT:
             return {"safe": True, "reason": "ok"}
-        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+        if system == prompts.GUIDE:
             return {"question": "Какое выражение стоит под знаком корня?"}
         raise AssertionError("Unexpected model call")
 
@@ -177,18 +177,18 @@ class HandlerTests(unittest.TestCase):
     def test_empty_question_returns_a_saved_turn(self):
         class RejectedQuestionModel:
             def complete_json(self, system, context):
-                if system not in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+                if system != prompts.GUIDE:
                     raise AssertionError("Unexpected model call")
                 return {"question": ""}
 
         self.service.client = RejectedQuestionModel()
         session = self.service.create(scenario_id="limit-radical")
-        message = {"text": "Не понимаю", "request_id": str(uuid4()), "expected_version": 0}
-        with self.assertLogs("app.service", level="WARNING"):
-            status, updated = self.request("POST", f"/api/sessions/{session['id']}/messages", message)
+        message = {"text": "С чего начать?", "request_id": str(uuid4()), "expected_version": 0}
+        status, updated = self.request("POST", f"/api/sessions/{session['id']}/messages", message)
         self.assertEqual(status, 200)
         self.assertEqual(updated["version"], 1)
-        self.assertEqual([msg["role"] for msg in updated["messages"]], ["user", "guidance"])
+        self.assertEqual([msg["role"] for msg in updated["messages"]], ["user", "assistant"])
+        self.assertTrue(updated["messages"][-1]["content"].endswith("?"))
         self.assertEqual(updated["messages"][0]["content"], message["text"])
         self.assertEqual(self.request("GET", f"/api/sessions/{session['id']}")[1], updated)
 
@@ -310,7 +310,7 @@ class HandlerTests(unittest.TestCase):
                             "conclusion_quote": "", "reasoning_quote": ""}
                 if system == prompts.AUDIT:
                     return {"safe": True, "reason": "ok"}
-                if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+                if system == prompts.GUIDE:
                     self.last_context = context
                     if context.get("hint"):
                         return {"question": "Какое слагаемое в выражении содержит переменную?"}
@@ -390,7 +390,7 @@ class HandlerTests(unittest.TestCase):
                     return {"confirmed": True}
                 if system == prompts.AUDIT:
                     return {"safe": True, "reason": "ok"}
-                if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+                if system == prompts.GUIDE:
                     return {"question": "Какие слагаемые ты видишь в условии упражнения?"}
                 if system == prompts.GRADE_COURSE and context.get("format") == "short":
                     return {"status": "verified" if context["student"] == context["answer"] else "incorrect"}
