@@ -65,7 +65,7 @@ def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, 
                     cleaned_item["options"] = options
                 item = cleaned_item
                 formula_key = normalized(item["formula"])
-                if formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>\\"):
+                if formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>"):
                     break
                 cleaned.append(item)
                 formulas.add(formula_key)

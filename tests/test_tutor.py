@@ -190,6 +190,36 @@ class TutorTests(unittest.TestCase):
         self.assertEqual([role for role, _ in self.model.calls], [prompts.GUIDE, prompts.AUDIT])
         self.assertTrue(self.model.calls[0][1]["hint"])
 
+    def test_opening_keeps_the_method_with_the_student(self):
+        leading = "Какое выражение, сопряжённое числителю, ты умножишь на числитель и знаменатель?"
+        self.model.responses.append({"question": leading})
+        opening = "К чему стремится знаменатель по условию?"
+        self.model_question(opening)
+        result = self.send("С чего начать?", hint=True)
+        self.assertEqual(result["messages"][-1]["content"], opening)
+        self.assertEqual(self.model.calls[0][1]["hint_level"], "observe")
+        self.assertEqual(self.model.calls[1][1]["repair_reason"], "prescribed_method")
+        self.assertEqual(self.model.calls[2][1]["hint_level"], "observe")
+
+    def test_focused_hint_requires_three_consecutive_requests(self):
+        for index, question in enumerate((
+            "Какая переменная стоит в знаменателе дроби?",
+            "К какому значению приближается переменная?",
+            "Как проверить, связано ли сопряжённое выражение со свойствами корня?",
+        )):
+            self.model_question(question)
+            self.assertEqual(self.send("Я не понимаю")["messages"][-1]["content"], question)
+            level = "focused" if index == 2 else "narrow"
+            self.assertEqual(self.model.calls[-2][1]["hint_level"], level)
+            self.assertEqual(self.model.calls[-1][1]["hint_level"], level)
+        task = self.session["task"]
+        self.assertEqual(question_structure_rejection(
+            "Какое выражение ты умножишь на числитель и знаменатель?", task, focused_hint=True,
+        ), "prescribed_step")
+        self.assertEqual(question_structure_rejection(
+            "Можно ли здесь воспользоваться правилом Лопиталя?", task, focused_hint=True,
+        ), "forbidden_method")
+
     def test_plan_and_hint_count_are_persisted_privately(self):
         initial = "Что получится в числителе при подстановке нуля?"
         self.model_question(initial)

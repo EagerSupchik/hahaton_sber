@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plainMathText, splitProblem } from '../src/math-format.js';
+import katex from 'katex';
+import { plainMathText, problemFormulaSource, splitProblem } from '../src/math-format.js';
 
 test('keeps the main expression separate from an inline condition', () => {
   const expression = String.raw`\frac{\sqrt{1+x}-1}{x}`;
@@ -19,4 +20,13 @@ test('splits the previous limit format and preserves the restriction', () => {
   const problem = splitProblem('Вычисли предел (sqrt(1+x) - 1) / x при x → 0 без использования правила Лопиталя. Обоснуй ответ.');
   assert.equal(problem.formula, '(sqrt(1+x) - 1) / x');
   assert.equal(problem.instruction, 'Вычисли предел при x → 0 без использования правила Лопиталя. Обоснуй ответ.');
+});
+
+test('renders newer and saved problems as fractions without changing arithmetic', () => {
+  const latex = String.raw`\frac{\sqrt{1+x}-1}{x}`;
+  assert.equal(problemFormulaSource(latex), latex);
+  for (const expression of [latex, '(√(1 + x) − 1) / x']) {
+    assert.match(katex.renderToString(problemFormulaSource(expression), { output: 'mathml' }), /<mfrac>/u);
+  }
+  assert.equal(problemFormulaSource('1/x+1'), '1/x+1');
 });

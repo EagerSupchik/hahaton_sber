@@ -7,7 +7,7 @@ SCENARIOS = [
         "topic": "Пределы",
         "task": "Вычисли предел (sqrt(1+x) - 1) / x при x → 0 без использования правила Лопиталя. Обоснуй преобразования и результат.",
         "task_display": "Вычисли предел функции при x → 0 без использования правила Лопиталя. Обоснуй ответ.\n"
-                        "(√(1 + x) − 1) / x",
+                        r"\frac{\sqrt{1+x}-1}{x}",
         "mathml": "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\"><munder><mo>lim</mo><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></munder><mfrac><mrow><msqrt><mrow><mn>1</mn><mo>+</mo><mi>x</mi></mrow></msqrt><mo>−</mo><mn>1</mn></mrow><mi>x</mi></mfrac></math>",
     },
     {

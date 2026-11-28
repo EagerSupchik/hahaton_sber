@@ -108,7 +108,7 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
         <Problem task={work.exercise.task} />
         {work.format === 'choice' ? <fieldset className="ws-check-options" disabled={busy}><legend>Выбери ответ</legend>
           {work.exercise.options?.map((option, index) => <label key={option}><input name="answer" type="radio" value={index} checked={draft.text === String(index)}
-            onChange={() => changeDraft({ text: String(index) })} />{plainMathText(option)}</label>)}</fieldset> :
+            onChange={() => changeDraft({ text: String(index) })} /><span>{plainMathText(option)}</span></label>)}</fieldset> :
           work.format === 'short' ? <label>Ответ<input maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label> :
           <label>Твоё решение<textarea rows={6} maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label>}
         {work.notice && <p className="ws-muted" role="status">{work.notice}</p>}

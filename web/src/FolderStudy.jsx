@@ -85,7 +85,7 @@ function AssessmentOffer({ offer, busy, onDecide, onOpen }) {
   return <div className="ws-offer"><Glyph name="tasks" /><div>
     <strong>Хочешь проверить, как освоил тему?</strong>
     <fieldset className="ws-offer-formats" disabled={busy || confirmed}><legend>Формат работы</legend>
-      {Object.entries(assessmentFormats).map(([id, label]) => <label key={id}><input type="radio" name="assessment-format" value={id} checked={format === id} onChange={() => setFormat(id)} />{label}</label>)}
+      {Object.entries(assessmentFormats).map(([id, label]) => <label key={id}><input type="radio" name="assessment-format" value={id} checked={format === id} onChange={() => setFormat(id)} /><span>{label}</span></label>)}
     </fieldset>
     <div className="ws-offer-actions">
       {!confirmed && <button type="button" className="ws-button ws-secondary" disabled={busy} onClick={() => onDecide('declined')}>Не сейчас</button>}

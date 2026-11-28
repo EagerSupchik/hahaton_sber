@@ -37,6 +37,8 @@ REPAIR_INSTRUCTIONS = {
     "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
     "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
     "prescribed_method": "Спроси об одном наблюдении, не называя способ или формулу, которых ученик ещё не предложил.",
+    "prescribed_step": "Убери готовое действие. Задай вопрос о детали, которую ученик может проверить сам.",
+    "forbidden_method": "Выбери вопрос, не упоминающий запрещённый метод.",
     "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
     "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
 }
@@ -92,7 +94,8 @@ class TutorService:
                 self._record("structure", "normalized", "format")
             review = (context.get("study_context") or {}).get("assessment_submission", "")
             sources = context["student"] + "\n" + review
-            rejection = question_structure_rejection(question, context["task"], sources)
+            rejection = question_structure_rejection(question, context["task"], sources,
+                                                     focused_hint=context["hint_level"] == "focused")
             if rejection:
                 self._record("structure", "rejected", rejection)
                 return None, rejection
@@ -110,7 +113,8 @@ class TutorService:
                 "student": context["student"], "candidate_question": question,
                 "last_question": context["last_question"], "hint": context["hint"],
                 "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
-                "scaffold_depth": context.get("scaffold_depth"), "recent_questions": context["recent_questions"],
+                "scaffold_depth": context.get("scaffold_depth"), "hint_level": context["hint_level"],
+                "recent_questions": context["recent_questions"],
                 "assessment_submission": review,
             })
             if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
@@ -126,6 +130,9 @@ class TutorService:
         return None, "invalid_format"
 
     def _question(self, context: dict) -> str:
+        depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
+        level = "focused" if depth >= 3 else "narrow" if depth else "observe"
+        context = {**context, "hint_level": level}
         question, reason = self._candidate(context)
         if question is None:
             self._record("repair", "attempted", reason)

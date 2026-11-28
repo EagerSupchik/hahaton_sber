@@ -10,7 +10,8 @@
 - Free chats use only their own conversation. Topics share relevant context for the same account and own their assessment history. Topics have no subfolders in the UI. Opening the assessments tab lists saved work. Create assessments only after a tutor offer and learner confirmation.
 - Keep account, topic, progress, and assessment data authoritative on the backend. Use SVG interface icons and consistent mathematical rendering across chat and assessment views.
 - Present the problem in the chat as a plain instruction followed by a large, centered formula. Keep the exercise free of cards and borders. The composer supports solution attachments and uses equal-size attach and hint controls. For topic chats, ask what to practise first and allow changing the subtopic in the composer.
-- Put the learner's name in the top bar. Show math as plain text and keep contextual conditions in the instruction while showing the primary expression once. Leave learner messages unlabeled.
+- Put the learner's name in the top bar. Render the main exercise expression with KaTeX. Keep contextual conditions in the instruction and messages as plain text. Leave learner messages unlabeled.
+- Start with questions about observations and the learner's own reasoning. Offer more specific prompts only after repeated requests for help and keep the solution steps with the learner. Use compact, consistently sized radio inputs in assessment forms.
 - Keep the API contract in ../docs/API.md stable. Coordinate model and API changes with Павел using INTEGRATION.md.
 
 Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.

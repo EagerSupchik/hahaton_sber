@@ -36,9 +36,14 @@ MATH_NOTATION = re.compile(r"[√∫∑=+*/^→−≈≠≤≥×÷]|\w-\w")
 SUBSTITUTION = re.compile(r"([a-zα-ω])=(-?\d+(?:\.\d+)?)")
 WRAPPED_TEXT = re.compile(r"\\\(([^\\\r\n]+)\\\)|(?<!\$)\$([^$\\\r\n]+)\$(?!\$)")
 PRESCRIBED_METHODS = (
-    r"\bсопряж[её]нн\w*\b",
-    r"\bразност\w*\s+квадрат\w*\b",
-    r"\bрационализ\w*\b",
+    re.compile(r"\b(?:сопряженн\w*|рационализ\w*)\b"),
+    re.compile(r"\bразност\w*\s+квадрат\w*\b"),
+    re.compile(r"\b(?:разлож\w*\s+на множител\w*|общ\w+\s+множител\w*)\b"),
+    re.compile(r"\b(?:интегрирован\w*\s+по частям|замен\w+\s+переменн\w*|логарифмирован\w*)\b"),
+)
+PRESCRIBED_STEPS = (
+    re.compile(r"\b(?:домнож|умнож)\w*[^?]{0,65}(?:числител\w*[^?]{0,18}знаменател\w*|дроб\w*\s+на)"),
+    re.compile(r"\bпротивоположн\w*\s+знак\w*\b"),
 )
 CHAINED_ACTIONS = re.compile(
     r"\b(?:умнож(?:ишь|ить)|домнож(?:ишь|ить)|сократ(?:ишь|ить)|разлож(?:ишь|ить)|подстав(?:ишь|ить))"
@@ -84,7 +89,7 @@ def prepare_question(text: object) -> object:
     return text
 
 
-def question_structure_rejection(text: object, task: str = "", student: str = "") -> str | None:
+def question_structure_rejection(text: object, task: str = "", student: str = "", *, focused_hint: bool = False) -> str | None:
     """Distinguish format and ungrounded notation. Accepted candidates still need AUDIT."""
     if not isinstance(text, str) or not 10 <= len(text) <= 350:
         return "type_or_length"
@@ -102,8 +107,12 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
             or CHAINED_ACTIONS.search(candidate)):
         return "multiple_clauses"
     source_text = normalized(task + " " + student)
-    if any(re.search(method, candidate) and not re.search(method, source_text) for method in PRESCRIBED_METHODS):
+    if re.search(r"\bлопитал\w*\b", candidate) and re.search(r"\b(?:без|запрещ\w*)[^.]{0,45}лопитал", normalized(task)):
+        return "forbidden_method"
+    if not focused_hint and any(method.search(candidate) and not method.search(source_text) for method in PRESCRIBED_METHODS):
         return "prescribed_method"
+    if any(step.search(candidate) and not step.search(source_text) for step in PRESCRIBED_STEPS):
+        return "prescribed_step"
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
         fragment = suffix.rstrip("?").strip()

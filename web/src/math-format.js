@@ -37,6 +37,42 @@ export function plainMathText(value) {
   return text.replace(/\\([a-z]+)\b/gu, (source, word) => Object.hasOwn(oldSymbols, word) ? oldSymbols[word] : source);
 }
 
+export function problemFormulaSource(value) {
+  const source = stripMath(value);
+  if (/\\[a-z]/iu.test(source)) return source;
+  const symbols = {
+    '△': '\\triangle ', '∠': '\\angle ', '°': '^{\\circ}', '−': '-', '→': '\\to ',
+    '∞': '\\infty ', '∫': '\\int ', '∑': '\\sum ', 'Σ': '\\sum ', '·': '\\cdot ',
+    '×': '\\times ', '≤': '\\le ', '≥': '\\ge ', '≠': '\\ne ', '′': "'",
+  };
+  const latex = source.replace(/[△∠°−→∞∫∑Σ·×≤≥≠′]/gu, char => symbols[char])
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁻]+/gu, exponent =>
+      '^{' + [...exponent].map(char => '0123456789n-'['⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ⁻'.indexOf(char)]).join('') + '}')
+    .replace(/[₀₁₂₃₄₅₆₇₈₉]+/gu, index =>
+      '_{' + [...index].map(char => '₀₁₂₃₄₅₆₇₈₉'.indexOf(char)).join('') + '}')
+    .replace(/(?:√|\bsqrt)\s*\(([^()]*)\)/gu, '\\sqrt{$1}')
+    .replace(/√([a-z\d])/giu, '\\sqrt{$1}')
+    .replace(/\b(sin|cos|tan|ln|log|exp)\b/gu, '\\$1 ');
+  if (!latex.includes('/')) return latex;
+  let depth = 0;
+  let divider = -1;
+  for (let index = 0; index < latex.length; index += 1) {
+    const char = latex[index];
+    if (depth === 0 && '+-=<>*'.includes(char) && index !== 0) return latex;
+    if ('({['.includes(char)) depth += 1;
+    if (')}]'.includes(char)) depth -= 1;
+    if (char === '/' && depth === 0) {
+      if (divider !== -1) return latex;
+      divider = index;
+    }
+  }
+  if (depth !== 0 || divider < 1 || divider === latex.length - 1 || /[=<>]|\\(?:le|ge|ne|cdot|times)\b/u.test(latex)) return latex;
+  const numerator = latex.slice(0, divider).trim();
+  const denominator = latex.slice(divider + 1).trim();
+  if (!/^(?:[a-z]|[0-9.]+|\([^)]*\))$/iu.test(denominator)) return latex;
+  return '\\frac{' + numerator + '}{' + denominator + '}';
+}
+
 function removeRepeatedFormula(instruction, formula) {
   const content = stripMath(formula);
   if (!isFormula(content)) return instruction;
