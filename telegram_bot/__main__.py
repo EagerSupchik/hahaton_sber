@@ -16,6 +16,7 @@ from app.service import TutorService
 from app.store import Store
 from telegram_bot.bot import HELP, TutorBot
 from telegram_bot.formatting import telegram_markdown
+from telegram_bot.model import TelegramModel
 
 
 LOGGER = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ def main() -> None:
 
     db_path = os.environ.get("TELEGRAM_BOT_DB") or "data/telegram-tutor.sqlite3"
     telegram = TelegramClient(token)
-    bot = TutorBot(TutorService(Store(db_path), GigaChatClient(settings)), telegram.document_bytes)
+    bot = TutorBot(TutorService(Store(db_path), TelegramModel(GigaChatClient(settings))), telegram.document_bytes)
     try:
         LOGGER.info("Бот запущен. Для остановки нажми Ctrl+C.")
         poll(bot, telegram)

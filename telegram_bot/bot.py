@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, replace
 
-from app.gigachat import ProviderError
+from app.gigachat import ProviderError, ProviderFormatError
 from app.scenarios import SCENARIOS
 from app.service import TutorService
 from app.store import Conflict, NotFound
@@ -85,6 +85,8 @@ class TutorBot:
                 command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text.startswith("/") else ""
                 if command in {"/tasks", "/task", "/generate", "/new"}:
                     topic = TopicState()
+        except ProviderFormatError:
+            reply = "GigaChat ответил, но вопрос не прошёл проверку. Попробуй переформулировать свой шаг или отправь /hint."
         except ProviderError:
             reply = "GigaChat сейчас недоступен. Попробуй отправить сообщение или команду ещё раз."
         except NotFound:

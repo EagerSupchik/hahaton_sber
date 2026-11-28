@@ -10,13 +10,14 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from app import prompts
-from app.gigachat import ProviderError
+from app.gigachat import ProviderError, ProviderFormatError
 from app.scenarios import SCENARIOS
 from app.service import TutorService
 from app.store import Store
 from telegram_bot.__main__ import TelegramClient, TelegramError, poll
 from telegram_bot.bot import TutorBot
 from telegram_bot.generation import find_exercise
+from telegram_bot.model import TelegramModel
 
 
 QUESTION = "Какое свойство обосновывает переход между этими выражениями?"
@@ -49,8 +50,6 @@ class TestBot(unittest.TestCase):
                                "formula": f"∫ {number}x dx", "answer": "ЭТАЛОН", "criteria": "Проверка"}]}
         if system.startswith(prompts.VERIFY_COURSE):
             return {"valid": True}
-        if system == prompts.AUDIT:
-            return {"safe": True, "reason": "ok"}
         if system == prompts.GUIDE:
             if context.get("turn_kind") == "opening":
                 return {"question": OPENING}
@@ -59,6 +58,8 @@ class TestBot(unittest.TestCase):
                     return {"question": "Какое значение переменной нужно подставить в знаменатель?"}
                 return {"question": HINTS[min(context["scaffold_depth"], len(HINTS)) - 1]}
             return {"question": QUESTION}
+        if system == prompts.AUDIT:
+            return {"safe": True, "reason": "ok"}
         if system == prompts.ASSESS:
             return {
                 "quality": "partial", "misconception": "", "demonstrated_step": "",
@@ -138,6 +139,34 @@ class TestBot(unittest.TestCase):
         self.assertEqual(self.send(1, 3, attempt), QUESTION)
         self.assertEqual(self.session(1).turn_count, 2)
 
+    def test_ultra_question_with_module_reaches_shared_math_audit(self):
+        self.bot = TutorBot(TutorService(self.store, TelegramModel(self.model)))
+        self.send(1, 1, "/new Исследуй сходимость ряда с общим членом a_n = (-1)^n*n/2^n.")
+        self.model.complete_json.side_effect = lambda system, context: (
+            {"question": "Какой вид имеет модуль общего члена |a_n| для данного ряда?"}
+            if system == prompts.GUIDE else self.complete_json(system, context))
+        question = self.send(1, 2, "/hint")
+        self.assertEqual(question, "Какой вид имеет модуль общего члена для данного ряда?")
+        system, context = self.model.complete_json.call_args.args
+        self.assertEqual(system, prompts.AUDIT)
+        self.assertEqual(context["candidate_question"], question)
+
+        def repeated_question(system, context):
+            if system == prompts.GUIDE and context.get("repair_reason") == "repeat":
+                return {"question": "Как записать отношение модулей соседних членов ряда?"}
+            if system == prompts.GUIDE:
+                return {"question": question}
+            return self.complete_json(system, context)
+
+        self.model.complete_json.side_effect = repeated_question
+        self.assertIn("отношение модулей", self.send(1, 3, "/hint"))
+
+        self.model.complete_json.side_effect = ProviderFormatError("provider internals")
+        response = self.send(1, 4, "/hint")
+        self.assertTrue(response.endswith("?"))
+        self.assertEqual(self.session(1).last_question, response)
+        self.assertNotIn("provider internals", response)
+
     def test_unacknowledged_tutor_turn_is_replayed_from_receipt(self):
         self.send(1, 1, "/task 1")
         session = self.session(1)
@@ -195,8 +224,6 @@ class TestBot(unittest.TestCase):
         def model(system, context):
             if system == prompts.ASSESS:
                 return {**self.complete_json(system, context), "demonstrated_step": "Подставил число в знаменатель"}
-            if system == prompts.AUDIT:
-                return self.complete_json(system, context)
             if system == prompts.GUIDE:
                 self.assertEqual(context["student"], attempt)
                 self.assertEqual(context["scaffold_return_goal"], original)
@@ -214,10 +241,10 @@ class TestBot(unittest.TestCase):
         self.send(1, 2, "/hint")
 
         def reject(system, context):
-            if system == prompts.AUDIT:
-                return {"safe": True, "reason": "ok"}
             if system == prompts.GUIDE:
                 return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else ""}
+            if system == prompts.AUDIT:
+                return self.complete_json(system, context)
             return {**self.complete_json(system, context), "quality": "incorrect"}
 
         self.model.complete_json.side_effect = reject
@@ -312,6 +339,44 @@ class TestTelegramTransport(unittest.TestCase):
         method, payload = call.call_args.args
         self.assertEqual(method, "sendMessage")
         self.assertIn("⎡ 2   3 ⎤\n⎣ −1   4 ⎦", payload["text"])
+
+    def test_practice_verdict_keeps_matrix_format_without_duplicating_it(self):
+        client = TelegramClient("123:fake")
+        text = ("Неверно.\n\nПрактическая работа 3/3\n\nНайди обратную матрицу. A = [[2, 1], [3, 2]].\n"
+                "A = [[2, 1], [3, 2]]\n\nПришли итоговый ответ.")
+        with patch.object(client, "_call") as call:
+            client.send(12, text)
+        method, payload = call.call_args.args
+        self.assertEqual(method, "sendMessage")
+        self.assertIn("*Неверно\\.*", payload["text"])
+        self.assertEqual(payload["text"].count("⎡ 2   1 ⎤\n⎣ 3   2 ⎦"), 1)
+        self.assertNotIn(r"\[\[", payload["text"])
+
+    def test_series_uses_a_math_block_and_has_a_plain_fallback(self):
+        client = TelegramClient("123:fake")
+        text = "Разбор на примере\n\nИсследуй ряд.\nΣ[n=1 to ∞] (-1)^n * n / 3^n\n\nКак начнёшь?"
+        with patch.object(client, "_call", side_effect=[TelegramError(404), {}]) as call:
+            client.send(12, text)
+        self.assertEqual([item.args[0] for item in call.call_args_list], ["sendRichMessage", "sendMessage"])
+        rich = call.call_args_list[0].args[1]["rich_message"]["markdown"]
+        self.assertIn(r"$$\sum_{n=1}^{\infty} \frac{(-1)^n \cdot  n}{3^n}$$", rich)
+        self.assertIn("Σ", call.call_args_list[1].args[1]["text"])
+
+    def test_series_with_parenthesized_factorial_renders_as_a_fraction(self):
+        client = TelegramClient("123:fake")
+        with patch.object(client, "_call") as call:
+            client.send(12, "Разбор на примере\n\nИсследуй ряд.\nΣ[n=1 to ∞] (n! / 3^n)\n\nКак начнёшь?")
+        method, payload = call.call_args.args
+        self.assertEqual(method, "sendRichMessage")
+        self.assertIn(r"$$\sum_{n=1}^{\infty} \frac{n!}{3^n}$$", payload["rich_message"]["markdown"])
+
+    def test_limit_with_absolute_value_renders_with_the_series_term(self):
+        client = TelegramClient("123:fake")
+        with patch.object(client, "_call") as call:
+            client.send(12, "Разбор на примере\n\nИсследуй ряд.\na_n = (-1)^n * n! / 3^n; L = lim[n→∞] |a_{n+1}/a_n|\n\nКак начнёшь?")
+        method, payload = call.call_args.args
+        self.assertEqual(method, "sendRichMessage")
+        self.assertIn(r"\lim_{n\to \infty} \left|a_{n+1}/a_n\right|", payload["rich_message"]["markdown"])
 
     def test_poll_confirms_update_after_retrying_delivery(self):
         update = make_update(12, 34, "/start")

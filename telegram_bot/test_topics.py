@@ -10,17 +10,18 @@ from app.gigachat import ProviderError
 from app.store import Store
 from app.service import TutorService
 from telegram_bot import test_bot as fixtures
-from telegram_bot.__main__ import TelegramClient, TelegramError
+from telegram_bot.__main__ import TelegramClient
 from telegram_bot.bot import TutorBot
-from telegram_bot.topics import EXPLAIN_EXAMPLE
+from telegram_bot.topics import PRACTICE_GRADE, PRACTICE_REVIEW, FocusedCourseClient
 
 
 class Model:
     def __init__(self):
         self.generations = []
         self.verifications = []
-        self.explanations = []
-        self.grades = iter(("verified", "insufficient_reasoning", "incorrect"))
+        self.grades = iter(("verified", "incorrect", "incorrect"))
+        self.last_grading = None
+        self.last_guide = None
 
     def complete_json(self, system, context):
         if system.startswith(prompts.GENERATE_COURSE):
@@ -34,11 +35,14 @@ class Model:
         if system.startswith(prompts.VERIFY_COURSE):
             self.verifications.append((system, context))
             return {"valid": True}
-        if system == EXPLAIN_EXAMPLE:
-            self.explanations.append(context)
-            return {"explanation": "Возьми производную от ответа и сравни её с подынтегральной функцией."}
-        if system == prompts.GRADE_COURSE:
+        if system == PRACTICE_REVIEW:
+            self.verifications.append((system, context))
+            return {"valid": True, "feedback": ""}
+        if system == PRACTICE_GRADE:
+            self.last_grading = context
             return {"status": next(self.grades)}
+        if system == prompts.GUIDE:
+            self.last_guide = context
         if system == prompts.ASSESS:
             return {**fixtures.TestBot.complete_json(system, context), "misconception": "Не проверена производная"}
         return fixtures.TestBot.complete_json(system, context)
@@ -55,6 +59,17 @@ class TestTopics(unittest.TestCase):
 
     def send(self, number, text, chat=10):
         return self.bot.response(fixtures.make_update(chat, number, text))[1]
+
+    def test_numeric_matrix_grading_rejects_garbage_and_compares_equivalent_entries(self):
+        model = Mock()
+        client = FocusedCourseClient(model)
+        context = {"task": "Найди обратную матрицу.", "answer": "A⁻¹ = [[2, -1/2], [-3, 2]]", "criteria": ""}
+        for answer, expected in (("a32a323", "incorrect"), ("[[2, −0.5], [-3, 2]]", "verified"),
+                                 ("[[2, 0.5], [-3, 2]]", "incorrect"), ("[[2, -1/2]]", "incorrect")):
+            with self.subTest(answer=answer):
+                result = client.complete_json(prompts.GRADE_COURSE, {**context, "student": answer})
+                self.assertEqual(result, {"status": expected})
+        model.complete_json.assert_not_called()
 
     def test_example_answer_and_material_guide_a_saved_practice(self):
         self.assertIn("Интегралы", self.send(1, "Новая тема"))
@@ -85,27 +100,64 @@ class TestTopics(unittest.TestCase):
         self.assertIn("Главный критерий", system)
         self.assertEqual(prompts.RESPONSE_FIELDS[system], prompts.RESPONSE_FIELDS[prompts.GENERATE_COURSE])
         self.assertEqual(payload["count"], 3)
+        self.assertEqual(payload["format"], "short")
         self.assertEqual(payload["difficulty"], 1)
         evidence = payload["study_context"]["student_answers"]
         self.assertEqual([item["answer"] for item in evidence], [answer])
         self.assertIn("Не проверена производная", evidence[0]["mistakes"])
         review_system, verification = self.model.verifications[-1]
-        self.assertIn("Верни false", review_system)
-        self.assertEqual(verification["topic_focus"]["student_answers"], evidence)
+        self.assertEqual(review_system, PRACTICE_REVIEW)
+        self.assertEqual(len(verification["items"]), 3)
+        self.assertNotIn("topic_focus", verification)
 
-        next_task = self.send(10, "Первообразная x² + C, проверил производной.")
+        next_task = self.send(10, "x² + C")
+        self.assertTrue(next_task.startswith("Верно.\n\n"))
         self.assertIn("2/3", next_task)
-        self.assertEqual(self.send(10, "Первообразная x² + C, проверил производной."), next_task)
+        self.assertEqual(self.model.last_grading["format"], "short")
+        self.assertEqual(self.send(10, "x² + C"), next_task)
         self.bot = TutorBot(self.tutor, self.download)
         self.assertIn("2/3", self.send(11, "/practice"))
-        self.assertIn("3/3", self.send(12, "Получаю x² + C."))
+        self.assertIn("Неверно.\n\nПрактическая работа 3/3", self.send(12, "Получаю x² + C."))
         final = self.send(13, "Получается x³.")
-        self.assertIn("Обосновано 1 из 3", final)
+        self.assertTrue(final.startswith("Неверно.\n\n"))
+        self.assertIn("Верных ответов 1 из 3", final)
+        self.assertIn("/review 2", final)
         self.assertNotIn("ЭТАЛОН", final)
-        self.assertIn("1/3", self.send(14, "/practice"))
+        self.bot = TutorBot(self.tutor, self.download)
+        review = self.send(14, "/review 2")
+        self.assertIn("Разбор на примере", review)
+        self.assertIn("∫ 21x dx", review)
+        self.assertNotIn("ЭТАЛОН", review)
+        self.send(15, "/hint")
+        self.assertEqual(self.model.last_guide["study_context"]["assessment_submission"], "Получаю x² + C.")
+        self.send(16, "Почему здесь нужно увеличить степень?")
+        self.assertEqual(self.model.last_guide["task"].splitlines()[-1], "∫ 21x dx")
+        self.assertEqual(len(self.model.generations), 2)
+        self.assertIn("1/3", self.send(17, "/practice"))
         updated = self.model.generations[-1][1]["study_context"]["student_answers"]
         self.assertEqual(updated[0]["grade"], "incorrect")
         self.assertIn("∫", updated[0]["task"])
+
+    def test_practice_retry_uses_review_feedback_and_avoids_the_study_example(self):
+        self.send(1, "/newtopic Интегралы")
+        self.send(2, "/study")
+        answer = "Проверяю первообразную дифференцированием."
+        self.send(3, answer)
+        original = self.model.complete_json
+        reviews = iter(({"valid": False, "feedback": "Во втором задании не задан параметр."},
+                        {"valid": True, "feedback": ""}))
+
+        def model(system, context):
+            return next(reviews) if system == PRACTICE_REVIEW else original(system, context)
+
+        with patch.object(self.model, "complete_json", side_effect=model):
+            self.assertIn("Практическая работа 1/3", self.send(4, "/practice"))
+        first, retry = [context for _, context in self.model.generations[-2:]]
+        self.assertNotIn("review_feedback", first)
+        self.assertEqual(retry["review_feedback"], "Во втором задании не задан параметр.")
+        self.assertEqual(len(retry["previous_items"]), 3)
+        self.assertIn("∫ 10x dx", retry["excluded"])
+        self.assertEqual(retry["study_context"]["student_answers"][0]["answer"], answer)
 
     def test_other_topic_and_other_chat_keep_their_own_answers(self):
         self.send(1, "/newtopic Интегралы")
@@ -131,47 +183,15 @@ class TestTopics(unittest.TestCase):
         with patch.object(client, "_call") as call:
             client.send(10, text)
         method, payload = call.call_args.args
-        self.assertEqual(method, "sendMessage")
-        self.assertIn("*∫ 10x dx*", payload["text"])
-
-    def test_explain_uses_the_current_question_and_verified_example(self):
-        self.send(1, "/newtopic интегралы")
-        self.assertIn("Сначала пришли вопрос", self.send(2, "/explain"))
-        question = "Как проверить первообразную?"
-        self.send(3, "/study " + question)
-        self.assertIn("Возьми производную", self.send(4, "/explain"))
-        context = self.model.explanations[-1]
-        self.assertEqual(context["study_question"], question)
-        self.assertEqual(context["verified_solution"]["answer"], "ЭТАЛОН_ПРИВАТНЫЙ")
-        self.assertIn("∫", context["task"])
-        self.assertIn("Сначала ответь", self.send(5, "/practice"))
-
-    def test_explain_formats_steps_and_repairs_broken_latex(self):
-        self.send(1, "/newtopic Ряды")
-        self.send(2, "/study")
-        explanation = ("Проверим ряд $\\sum_{n=1}^{\\infty} \\frac{n^{2}}{e^{n}}$.\n\n"
-                       "**Шаг 1:** найдём отношение $(n+1)$-го члена к $n$-му.\n"
-                       "$$\frac{a_{n+1}}{a_n}=rac{(n+1)^2}{n^{2}}\times\\frac{1}{e}.$\n$\n"
-                       "**Шаг 2:** вычислим предел.")
-        with patch.object(self.model, "complete_json", return_value={"explanation": explanation}):
-            reply = self.send(3, "/explain")
-        client = TelegramClient("123:fake")
-        with patch.object(client, "_call", side_effect=[TelegramError(404), {}]) as call:
-            client.send(10, reply)
-        method, rich = call.call_args_list[0].args
         self.assertEqual(method, "sendRichMessage")
-        markdown = rich["rich_message"]["markdown"]
-        self.assertIn("**Шаг 1:**", markdown)
-        self.assertIn(r"$\sum_{n=1}^{\infty} \frac{n^{2}}{e^{n}}$", markdown)
-        expected_formula = r"\frac{a_{n+1}}{a_n}=\frac{(n+1)^2}{n^{2}}\times\frac{1}{e}."
-        self.assertIn(f"$${expected_formula}$$", markdown)
-        self.assertNotIn("\x0c", markdown)
-        method, fallback = call.call_args_list[1].args
-        self.assertEqual(method, "sendMessage")
-        self.assertIn("*Шаг 1:*", fallback["text"])
-        for artifact in ("$", "frac", "imes", "**"):
-            self.assertNotIn(artifact, fallback["text"])
-        self.assertIn("×", fallback["text"])
+        self.assertIn(r"$$\int  10x dx$$", payload["rich_message"]["markdown"])
+
+    def test_removed_explain_is_not_available_in_topic(self):
+        self.assertNotIn("/explain", self.send(1, "/newtopic Ряды"))
+        self.assertNotIn("/explain", self.send(2, "/study"))
+        with patch.object(self.model, "complete_json") as model:
+            self.assertIn("В теме доступны", self.send(3, "/explain"))
+            model.assert_not_called()
 
     def test_provider_outage_keeps_topic_for_retry_without_local_generation(self):
         self.send(1, "/newtopic Ряды")
