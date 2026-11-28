@@ -299,6 +299,18 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(self.model.calls[1][0], prompts.VERIFY_COMPLETION)
         self.assertEqual(result["status"], "active")
 
+    def test_quoted_worked_conclusion_can_reach_verifier_despite_assess_reasoning_flag(self):
+        reasoning = "Сокращаю общий множитель в проколотой окрестности и применяю непрерывность."
+        conclusion = "Поэтому предел равен одной второй."
+        text = f"{reasoning} {conclusion}"
+        self.model.responses = [
+            assessment(quality="partial", reasoning_valid=False,
+                       reasoning_quote=reasoning, conclusion_quote=conclusion),
+            {"confirmed": True},
+        ]
+        self.assertEqual(self.send(text)["status"], "completed")
+        self.assertEqual(self.model.calls[-1][0], prompts.VERIFY_COMPLETION)
+
     def test_student_evidence_and_independent_verification_complete(self):
         text = "Мой итог следует из доказанного преобразования и проверки допустимости"
         evaluation = assessment(quality="correct", is_final=True, reasoning_valid=True,

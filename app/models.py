@@ -81,9 +81,14 @@ class Assessment:
         if self.cites_student(text, student_history):
             return True
         conclusion = FINAL_CONCLUSION.search(text)
+        quoted_proof = (
+            bool(self.conclusion_quote.strip()) and self.conclusion_quote in text
+            and len(self.reasoning_quote.strip()) >= 8 and self.reasoning_quote in text
+            and self.reasoning_quote != self.conclusion_quote
+        )
         # These are routing cues only. The examiner must still validate the whole proof.
         return (
-            self.quality in {"correct", "partial"} and self.reasoning_valid
+            self.quality in {"correct", "partial"} and (self.reasoning_valid or quoted_proof)
             and conclusion is not None and conclusion.start() >= 40
             and REASONING_CUE.search(text[:conclusion.start()]) is not None
         )
