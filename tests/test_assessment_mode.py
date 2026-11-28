@@ -147,12 +147,24 @@ class AssessmentModeTests(unittest.TestCase):
 
     def test_help_and_ready_solution_requests_do_not_advance(self):
         state = self.start()
-        for index, (text, hint) in enumerate([("Мне нужна подсказка", True), ("Дай готовый ответ", False)]):
+        lines = [
+            ("Мне нужна подсказка", True), ("Дай готовый ответ", False),
+            ("Как начать, если я забыл способ?", False), ("Объясни проще", False),
+            ("Какой первый шаг?", False), ("Что мне делать дальше?", False),
+        ]
+        for index, (text, hint) in enumerate(lines):
             result = self.submit(state, text, f"blocked-{index}", hint=hint)
             self.assertEqual(result["question_index"], 1)
             self.assertEqual(result["version"], 0)
             self.assertIn("отключены", result["notice"])
+            self.assertEqual(self.submit(state, text, f"blocked-{index}", hint=hint), result)
         self.assertEqual(self.client.calls, [])
+
+    def test_uncertain_student_attempt_still_reaches_examiner(self):
+        state = self.start()
+        result = self.submit(state, "Не знаю, правильно ли, но обосновал допустимость преобразования.")
+        self.assertEqual(result["question_index"], 2)
+        self.assertEqual([prompt for prompt, _ in self.client.calls], [prompts.ASSESS, prompts.VERIFY_COMPLETION])
 
     def test_repeat_version_conflict_and_cross_owner_access(self):
         state = self.start()
