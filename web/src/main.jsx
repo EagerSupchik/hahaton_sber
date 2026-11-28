@@ -1,11 +1,10 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Platform } from "./Platform.jsx";
-import "./styles.css";
-import "./platform.css";
+import { Workspace } from "./Workspace.jsx";
+import "./workspace.css";
 
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <Platform />
+    <Workspace />
   </React.StrictMode>,
 );

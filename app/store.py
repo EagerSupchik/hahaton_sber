@@ -37,9 +37,15 @@ class Store:
         data["messages"] = [Message(**message) for message in data["messages"]]
         return Session(**data)
 
-    def create(self, session: Session) -> None:
+    def create(self, session: Session, workspace: dict | None = None) -> None:
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session.id, session.version, json.dumps(asdict(session), ensure_ascii=False)))
+            if workspace is not None:
+                cursor = db.execute("""INSERT INTO workspace_chats VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(review_key) DO NOTHING""", (session.id, workspace["folder_id"], workspace["title"],
+                    workspace["study_topic"], workspace.get("review_key"), workspace.get("review_text"), session.created_at))
+                if not cursor.rowcount:
+                    raise Conflict("Разбор уже открыт")
 
     def get(self, session_id: str) -> Session:
         with closing(self._connect()) as db:

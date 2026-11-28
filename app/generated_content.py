@@ -14,6 +14,7 @@ TOPICS = {
     "series": "сходимость числовых рядов",
     "linear": "линейная алгебра, матрицы и системы уравнений",
     "equations": "обыкновенные дифференциальные уравнения первого порядка",
+    "custom": "тема высшей математики, указанная в study_context.topic",
 }
 
 FIELD_LIMITS = {"title": 80, "instruction": 260, "formula": 180, "answer": 160, "criteria": 230}
@@ -24,9 +25,11 @@ def validate_selection(topic, difficulty):
         raise ValueError("Выберите тему и сложность от 1 до 3")
 
 
-def generate_course_exercises(client, topic, difficulty, count, excluded=()):
+def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, study_context=None):
     validate_selection(topic, difficulty)
     context = {"topic": TOPICS[topic], "difficulty": difficulty, "count": count, "excluded": list(excluded)}
+    if study_context:
+        context["study_context"] = study_context
     excluded_keys = {normalized(formula) for formula in excluded}
     for _ in range(2):
         try:
@@ -44,13 +47,14 @@ def generate_course_exercises(client, topic, difficulty, count, excluded=()):
                     break
                 item = {key: value.strip() for key, value in item.items()}
                 formula_key = normalized(item["formula"])
-                if formula_key in formulas or any(char in item["formula"] for char in "\r\n\\`$"):
+                if formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>"):
                     break
                 cleaned.append(item)
                 formulas.add(formula_key)
             if len(cleaned) != count:
                 continue
-            verdict = client.complete_json(VERIFY_COURSE, {**context, "items": cleaned})
+            verdict = client.complete_json(VERIFY_COURSE, {"topic": context["topic"], "difficulty": difficulty,
+                "topic_label": (study_context or {}).get("topic"), "items": cleaned})
             if set(verdict) == {"valid"} and verdict["valid"] is True:
                 return [Exercise(str(uuid4()), topic, difficulty, f'{item["instruction"]}\n{item["formula"]}',
                                  item["answer"], item["criteria"], item["title"], True) for item in cleaned]

@@ -45,7 +45,8 @@ class TutorService:
         # Fixed lock stripes avoid retaining a lock for every historical session.
         self._locks = [threading.Lock() for _ in range(64)]
 
-    def create(self, *, scenario_id: str | None = None, task: str | None = None, difficulty: int = 2) -> dict:
+    def create(self, *, scenario_id: str | None = None, task: str | None = None, difficulty: int = 2,
+               workspace: dict | None = None) -> dict:
         if bool(scenario_id) == bool(task):
             raise ValueError("Укажите либо scenario_id, либо собственную задачу")
         if type(difficulty) is not int or not 1 <= difficulty <= 3:
@@ -61,7 +62,10 @@ class TutorService:
         session = Session(id=str(uuid4()), task=task.strip(), scenario_id=scenario_id, difficulty=difficulty,
                           messages=[Message("assistant", first)], last_question=first,
                           learning_plan=make_plan(task), hint_count=0)
-        self.store.create(session)
+        if workspace is None:
+            self.store.create(session)
+        else:
+            self.store.create(session, workspace)
         return session.public()
 
     def _record(self, stage: str, outcome: str, reason: str | None = None) -> None:
@@ -122,7 +126,8 @@ class TutorService:
         self._record("reply", "fallback", reason)
         return safe_fallback(context["task"], context["recent_questions"], context["student"], hint=context["hint"])
 
-    def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False) -> dict:
+    def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False,
+              study_context: dict | None = None) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError("Сообщение должно содержать от 1 до 4000 символов")
         if not isinstance(request_id, str) or not 8 <= len(request_id) <= 100:
@@ -150,6 +155,8 @@ class TutorService:
                        "learning_plan": session.learning_plan,
                        "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                        "difficulty": session.difficulty, "hint": hint}
+            if study_context:
+                context["study_context"] = study_context
             if asks_for_answer(text):
                 self._record("reply", "direct_redirect")
                 question = safe_fallback(session.task, recent_questions)

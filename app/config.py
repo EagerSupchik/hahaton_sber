@@ -36,6 +36,7 @@ class Settings:
     db_path: str = "data/tutor.sqlite3"
     host: str = "127.0.0.1"
     port: int = 8000
+    secure_cookie: bool = False
 
     def __post_init__(self) -> None:
         for url in (self.base_url, self.auth_url):
@@ -66,5 +67,6 @@ class Settings:
             db_path=os.getenv("TUTOR_DB", "data/tutor.sqlite3"),
             host=os.getenv("TUTOR_HOST", "127.0.0.1"),
             port=int(os.getenv("TUTOR_PORT", "8000")),
+            secure_cookie=os.getenv("TUTOR_SECURE_COOKIE", "0") == "1",
         )
 

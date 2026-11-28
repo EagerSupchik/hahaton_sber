@@ -16,6 +16,8 @@ from app.gigachat import ProviderError
 from app.server import Handler, make_server
 from app.service import TutorService
 from app.store import Store
+from app.workspace import WorkspaceStore
+from app.workspace_service import WorkspaceService
 
 
 class NoNetworkModel:
@@ -145,8 +147,9 @@ class HandlerTests(unittest.TestCase):
         raw = (f"{method} {path} HTTP/1.0\r\n" + "\r\n".join(f"{key}: {value}" for key, value in headers.items()) + "\r\n\r\n").encode() + payload
         sock = MemorySocket(raw)
         Handler(sock, ("127.0.0.1", 12345), object(), service=self.service, slots=threading.BoundedSemaphore(8),
-                assessments=getattr(self, "assessments", None))
+                assessments=getattr(self, "assessments", None), workspace=getattr(self, "workspace", None))
         head, body = sock.output.getvalue().split(b"\r\n\r\n", 1)
+        self.last_headers = dict(line.decode().split(": ", 1) for line in head.split(b"\r\n")[1:])
         return int(head.split()[1]), json.loads(body)
 
     def test_health_does_not_use_provider(self):
@@ -225,6 +228,98 @@ class HandlerTests(unittest.TestCase):
         self.assertNotIn("criteria", review["exercise"])
         self.assessments = AssessmentService(self.store.path, model, question_count=2)
         self.assertEqual(self.request("GET", url, headers=headers), (200, completed))
+
+    def workspace_account(self, email="student@example.test"):
+        status, account = self.request("POST", "/api/account/register", {"name": "Студент", "email": email, "password": "test-password-2026"})
+        self.assertEqual(status, 201)
+        cookie = self.last_headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        return account, {"Cookie": cookie.split(";", 1)[0]}
+
+    def start_workspace(self, model=None):
+        if model is not None:
+            self.service.client = model
+        self.assessments = AssessmentService(self.store.path, self.service.client, question_count=2)
+        self.workspace = WorkspaceService(WorkspaceStore(self.store), self.service, self.assessments)
+
+    def test_workspace_registration_login_and_owner_scope(self):
+        self.start_workspace()
+        self.assertEqual(self.request("GET", "/api/workspace/folders")[0], 401)
+        account, headers = self.workspace_account()
+        _, other = self.workspace_account("other@example.test")
+        _, folders = self.request("GET", "/api/workspace/folders", headers=headers)
+        self.assertEqual([item["name"] for item in folders], ["Свободные чаты"])
+        free = "/api/workspace/folders/" + folders[0]["id"]
+        self.assertEqual(self.request("GET", free, headers=other)[0], 404)
+        self.assertEqual(self.request("GET", free + "/assessments", headers=headers)[0], 404)
+        data = {"name": "Производные", "topic": "Производные", "catalog_topic": "derivatives", "parent_id": folders[0]["id"]}
+        self.assertEqual(self.request("POST", "/api/workspace/folders", data, headers)[0], 400)
+        data["parent_id"] = None
+        status, folder = self.request("POST", "/api/workspace/folders", data, headers)
+        self.assertEqual(status, 201)
+        data["parent_id"] = folder["id"]
+        self.assertEqual(self.request("POST", "/api/workspace/folders", data, headers)[1]["parent_id"], folder["id"])
+        status, session = self.request("POST", free + "/chats", {"task": "Найди производную функции x²"}, headers)
+        self.assertEqual(status, 201)
+        chat = "/api/workspace/chats/" + session["id"]
+        self.assertEqual(self.request("GET", chat, headers=other)[0], 404)
+        self.assertEqual(self.request("GET", "/api/sessions/" + session["id"], headers=headers)[0], 404)
+        self.assertEqual(self.request("GET", chat, headers=headers)[1]["session"]["id"], session["id"])
+        self.assertEqual(self.request("POST", "/api/account/logout", {}, headers)[0], 200)
+        self.assertEqual(self.request("GET", "/api/account/me", headers=headers)[0], 401)
+        self.assertEqual(self.request("POST", "/api/account/login", {"email": account["email"], "password": "bad"})[0], 401)
+        self.assertEqual(self.request("POST", "/api/account/login", {"email": account["email"], "password": "test-password-2026"})[1], account)
+
+    def test_workspace_folder_context_and_assessment_review(self):
+        class Model(GenerationModel):
+            last_context = None
+
+            def complete_json(self, system, context):
+                if system == prompts.GUIDE:
+                    self.last_context = context
+                    return {"question": "Какое правило применимо к каждому слагаемому?"}
+                if system == prompts.AUDIT:
+                    return {"safe": True, "reason": "ok"}
+                return super().complete_json(system, context)
+
+        model = Model()
+        self.start_workspace(model)
+        _, headers = self.workspace_account()
+        _, folders = self.request("GET", "/api/workspace/folders", headers=headers)
+        free = "/api/workspace/folders/" + folders[0]["id"]
+        _, folder = self.request("POST", "/api/workspace/folders", {"name": "Анализ", "topic": "Производные",
+                                  "catalog_topic": "derivatives", "material": "Правило суммы"}, headers)
+        base = "/api/workspace/folders/" + folder["id"]
+        original = self.request("POST", base + "/chats", {"task": "Найди производную многочлена"}, headers)[1]
+        self.request("POST", f"/api/workspace/chats/{original['id']}/messages", {
+            "text": "Дай ответ", "request_id": str(uuid4()), "expected_version": 0}, headers)
+        for folder_path in (base, free):
+            session = self.request("POST", folder_path + "/chats", {"task": "Найди производную функции x²"}, headers)[1]
+            status, _ = self.request("POST", f"/api/workspace/chats/{session['id']}/messages", {
+                "text": "Мне нужен вопрос проще", "hint": True, "request_id": str(uuid4()), "expected_version": 0}, headers)
+            self.assertEqual(status, 200)
+            if folder_path == base:
+                context = model.last_context["study_context"]
+                self.assertEqual(context["materials"], "Правило суммы")
+                self.assertEqual(context["previous_chats"][0]["student_notes"], ["Дай ответ"])
+                self.assertEqual(context["progress"]["chats"], 2)
+            else:
+                self.assertNotIn("study_context", model.last_context)
+
+        status, work = self.request("POST", base + "/assessments", {"request_id": str(uuid4())}, headers)
+        self.assertEqual(status, 201)
+        work_url = base + "/assessments/" + work["assessment_id"]
+        for index in range(2):
+            status, work = self.request("POST", work_url + "/submissions", {"text": "Мой ответ неверный",
+                "request_id": str(uuid4()), "expected_version": index, "exercise_id": work["exercise"]["exercise_id"]}, headers)
+            self.assertEqual(status, 200)
+        self.assertEqual(work["result"]["score"], 0)
+        self.assertEqual(self.request("GET", "/api/workspace/assessments", headers=headers)[1][0]["score"], 0)
+        review_body = {"exercise_id": work["result"]["reviews"][0]["exercise"]["exercise_id"]}
+        status, first = self.request("POST", work_url + "/review", review_body, headers)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request("POST", work_url + "/review", review_body, headers)[1]["id"], first["id"])
 
 
 if __name__ == "__main__":

@@ -14,7 +14,34 @@
 | GET | /api/ai/assessments/{id} | Восстановить контрольную |
 | POST | /api/ai/assessments/{id}/submissions | Сдать решение и получить следующее задание или итог |
 
-POST требует Content-Type: application/json. Максимум тела — 32 KiB, сообщения и условия — 4000 символов. Сервер предназначен для локального использования, привязан к 127.0.0.1; публичная авторизация и развёртывание не реализованы.
+POST требует `Content-Type: application/json`. Максимум тела — 64 KiB. Сообщения и условия ограничены 4000 символами. Сервер слушает локальный адрес. Для веб-интерфейса предусмотрены аккаунты и принадлежащие им учебные папки.
+
+## Аккаунты и папки веб-интерфейса
+
+| Запрос | Назначение |
+| --- | --- |
+| `POST /api/account/register` | Регистрация и вход. Поля `name`, `email`, `password` |
+| `POST /api/account/login` | Вход. Поля `email`, `password` |
+| `GET /api/account/me` | Профиль текущего пользователя |
+| `POST /api/account/settings` | Изменить `name`, `theme` |
+| `POST /api/account/logout` | Завершить текущую сессию |
+| `GET /api/workspace/folders` | Список папок аккаунта с идентификаторами родителей |
+| `POST /api/workspace/folders` | Создать папку. Поля `name`, `topic`, `catalog_topic`, опционально `parent_id`, `material` |
+| `GET /api/workspace/folders/{id}` | Папка и её чаты |
+| `POST /api/workspace/folders/{id}/chats` | Открыть чат. Опционально `task`, `catalog_topic`, `title`. Пустое условие запускает генерацию |
+| `GET /api/workspace/chats/{id}` | Метаданные и учебная сессия |
+| `POST /api/workspace/chats/{id}/messages` | Учебный ход с полями v1 |
+| `GET /api/workspace/folders/{id}/assessments` | История проверочных папки |
+| `POST /api/workspace/folders/{id}/assessments` | Вернуть активную либо создать новую проверочную по теме и состоянию прогресса. Поле `request_id` |
+| `GET /api/workspace/folders/{id}/assessments/{work}` | Текущее задание или результат |
+| `POST /api/workspace/folders/{id}/assessments/{work}/submissions` | Сдать решение. Поля `exercise_id`, `text`, `expected_version`, `request_id` |
+| `POST /api/workspace/folders/{id}/assessments/{work}/review` | Открыть или восстановить чат разбора. Поле `exercise_id` |
+| `GET /api/workspace/assessments` | Архив сданных работ пользователя |
+| `GET /api/workspace/stats` | Подтверждённые решения, баллы и сложность по темам |
+
+Сессия аккаунта хранится в cookie `shag_session` с `HttpOnly` и `SameSite=Strict`. Гостевые маршруты v1 доступны прежним клиентам. Они не могут прочитать или изменить чат, созданный в аккаунте. Данные чужой папки, чата или попытки недоступны. Локальные чаты и работы от предыдущей версии не привязываются к новым аккаунтам автоматически.
+
+В тематической папке сервер добавляет к запросу модели `study_context` с темой, материалами (до 6000 символов), кратким контекстом четырёх последних чатов этой папки и прогрессом по теме. В свободных чатах `study_context` отсутствует. У каждой подпапки независимая история. Для нескольких тематических папок одного пользователя прогресс по одной теме общий.
 
 ## Новое занятие
 

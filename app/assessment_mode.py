@@ -215,11 +215,11 @@ class AssessmentService:
             self._save_receipt(db, learner, request_id, fingerprint, response)
             return response
 
-    def start_generated(self, learner: str, *, topic: str, difficulty: int, request_id: str) -> dict:
+    def start_generated(self, learner: str, *, topic: str, difficulty: int, request_id: str, study_context=None) -> dict:
         self._learner(learner)
         self._request_id(request_id)
         validate_selection(topic, difficulty)
-        fingerprint = _fingerprint(["start_generated", topic, difficulty])
+        fingerprint = _fingerprint(["start_generated", topic, difficulty if study_context is None else None])
         with self._locks[hash(learner) % len(self._locks)]:
             with closing(self._connect()) as db:
                 previous = self._receipt(db, learner, request_id, fingerprint)
@@ -231,7 +231,8 @@ class AssessmentService:
             active = next((state for state in states if state["status"] == "active"), None)
             if active is None:
                 excluded = [item["task"].splitlines()[-1] for state in states[:2] for item in state["exercises"]]
-                exercises = generate_course_exercises(self.client, topic, difficulty, self.question_count, excluded)
+                exercises = generate_course_exercises(self.client, topic, difficulty, self.question_count, excluded,
+                                                      study_context=study_context)
                 candidate = {"id": str(uuid4()), "status": "active", "version": 0, "generated": True,
                              "exercises": [asdict(item) for item in exercises], "submissions": [], "grades": [], "review_index": None}
             else:
@@ -268,6 +269,12 @@ class AssessmentService:
         self._learner(learner)
         with closing(self._connect()) as db:
             return self._public(self._load(db, learner, assessment_id))
+
+    def generated_history(self, learner: str) -> list[dict]:
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT payload FROM assessment_runs WHERE learner=?
+                AND evidence_version LIKE 'generated:%' ORDER BY rowid DESC""", (learner,)).fetchall()
+        return [self._public(json.loads(row["payload"])) for row in rows]
 
     def _advance(self, learner, assessment_id, request_id, expected_version, fingerprint, transition):
         self._learner(learner)

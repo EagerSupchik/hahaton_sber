@@ -1,0 +1,230 @@
+"""SQLite repository for accounts and their learning workspaces."""
+
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import closing
+from uuid import uuid4
+
+from app.models import now
+from app.store import Conflict, NotFound
+
+
+SESSION_SECONDS = 14 * 24 * 60 * 60
+THEMES = {"light", "paper", "dark", "night", "system"}
+
+
+class Unauthorized(Exception):
+    pass
+
+
+class LoginLimit(Exception):
+    pass
+
+
+def _password(value, salt):
+    return hashlib.scrypt(value.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024**2)
+
+
+def _token_hash(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def clean(value, maximum, minimum=0):
+    if not isinstance(value, str) or not minimum <= len(value.strip()) <= maximum or "\x00" in value:
+        raise ValueError("Проверьте длину и формат заполненных полей")
+    return value.strip()
+
+
+def _public(row):
+    return {key: row[key] for key in ("id", "name", "email", "theme")}
+
+
+class WorkspaceStore:
+    def __init__(self, store):
+        self.store = store
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                    salt BLOB NOT NULL, password BLOB NOT NULL, theme TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS account_tokens (
+                    token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS account_tokens_expiry ON account_tokens(expires);
+                CREATE TABLE IF NOT EXISTS login_limits (
+                    bucket TEXT PRIMARY KEY, deadline INTEGER NOT NULL, attempts INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS study_folders (
+                    id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id),
+                    parent_id TEXT REFERENCES study_folders(id), name TEXT NOT NULL, topic TEXT NOT NULL,
+                    catalog_topic TEXT NOT NULL, material TEXT NOT NULL, free INTEGER NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS study_folders_owner ON study_folders(account_id, parent_id);
+                CREATE TABLE IF NOT EXISTS workspace_chats (
+                    session_id TEXT PRIMARY KEY REFERENCES sessions(id), folder_id TEXT NOT NULL REFERENCES study_folders(id),
+                    title TEXT NOT NULL, study_topic TEXT NOT NULL, review_key TEXT UNIQUE, review_text TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS workspace_chats_folder ON workspace_chats(folder_id, created_at);
+            """)
+
+    def _connect(self):
+        db = self.store._connect()
+        db.row_factory = sqlite3.Row
+        return db
+
+    @staticmethod
+    def email(value):
+        email = clean(value, 254, 3).casefold()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+            raise ValueError("Укажите корректный адрес электронной почты")
+        return email
+
+    def register(self, name, email, password):
+        email = self.email(email)
+        name = clean(name, 48, 1)
+        if not isinstance(password, str) or not 8 <= len(password) <= 128:
+            raise ValueError("Пароль должен содержать от 8 до 128 символов")
+        account_id, salt = str(uuid4()), secrets.token_bytes(16)
+        digest = _password(password, salt)
+        with closing(self._connect()) as db, db:
+            cursor = db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 'light') ON CONFLICT(email) DO NOTHING",
+                                (account_id, email, name, salt, digest))
+            if not cursor.rowcount:
+                raise Conflict("Аккаунт с таким адресом уже существует")
+            db.execute("INSERT INTO study_folders VALUES (?, ?, NULL, ?, '', '', '', 1, ?)",
+                       (str(uuid4()), account_id, "Свободные чаты", now()))
+            return self._session(db, db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone())
+
+    def throttle(self, bucket, maximum):
+        current = int(time.time())
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM login_limits WHERE deadline<=?", (current,))
+            row = db.execute("SELECT attempts FROM login_limits WHERE bucket=?", (bucket,)).fetchone()
+            if row and row["attempts"] >= maximum:
+                raise LoginLimit("Слишком много попыток. Повторите через несколько минут.")
+            db.execute("""INSERT INTO login_limits VALUES (?, ?, 1)
+                ON CONFLICT(bucket) DO UPDATE SET attempts=attempts+1""", (bucket, current + 300))
+
+    def login(self, email, password):
+        email = self.email(email)
+        if not isinstance(password, str) or not 1 <= len(password) <= 128:
+            raise Unauthorized("Неверная почта или пароль")
+        with closing(self._connect()) as db, db:
+            row = db.execute("SELECT * FROM accounts WHERE email=?", (email,)).fetchone()
+            digest = _password(password, row["salt"] if row else bytes(16))
+            if not hmac.compare_digest(digest, row["password"] if row else bytes(64)) or row is None:
+                raise Unauthorized("Неверная почта или пароль")
+            return self._session(db, row)
+
+    @staticmethod
+    def _session(db, row):
+        token = secrets.token_urlsafe(32)
+        current = int(time.time())
+        db.execute("DELETE FROM account_tokens WHERE expires<=?", (current,))
+        db.execute("INSERT INTO account_tokens VALUES (?, ?, ?)", (_token_hash(token), row["id"], current + SESSION_SECONDS))
+        return _public(row), token
+
+    def account(self, token):
+        if not token or len(token) != 43 or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+            raise Unauthorized("Войдите в аккаунт")
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT a.* FROM accounts a JOIN account_tokens t ON a.id=t.account_id
+                WHERE t.token_hash=? AND t.expires>?""", (_token_hash(token), int(time.time()))).fetchone()
+        if row is None:
+            raise Unauthorized("Войдите в аккаунт")
+        return _public(row)
+
+    def logout(self, token):
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM account_tokens WHERE token_hash=?", (_token_hash(token),))
+
+    def settings(self, account_id, name, theme):
+        name = clean(name, 48, 1)
+        if not isinstance(theme, str) or theme not in THEMES:
+            raise ValueError("Выберите оформление")
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE accounts SET name=?, theme=? WHERE id=?", (name, theme, account_id))
+            return _public(db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone())
+
+    def folder(self, account_id, folder_id):
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM study_folders WHERE account_id=? AND id=?", (account_id, folder_id)).fetchone()
+        if row is None:
+            raise NotFound("Папка не найдена")
+        return dict(row)
+
+    def create_folder(self, account_id, *, name, topic, catalog_topic, material="", parent_id=None):
+        name = clean(name, 72, 1)
+        topic = clean(topic, 140, 2)
+        material = clean(material, 6000)
+        if parent_id is not None:
+            parent = self.folder(account_id, clean(parent_id, 36, 36))
+            if parent["free"]:
+                raise ValueError("В свободных чатах нет подпапок")
+        folder_id = str(uuid4())
+        with closing(self._connect()) as db, db:
+            db.execute("INSERT INTO study_folders VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                       (folder_id, account_id, parent_id, name, topic, catalog_topic, material, now()))
+        return self.folder(account_id, folder_id)
+
+    def folders(self, account_id):
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT f.id, f.parent_id, f.name, f.topic, f.catalog_topic, f.free, f.created_at,
+                (SELECT count(*) FROM workspace_chats c WHERE c.folder_id=f.id) AS chat_count,
+                (SELECT count(*) FROM study_folders s WHERE s.parent_id=f.id) AS folder_count
+                FROM study_folders f WHERE f.account_id=? ORDER BY f.free DESC, f.created_at, f.id""", (account_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def chats(self, folder_id):
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT c.session_id AS id, c.title, c.created_at, json_extract(s.payload, '$.status') AS status
+                FROM workspace_chats c JOIN sessions s ON s.id=c.session_id WHERE c.folder_id=?
+                ORDER BY c.created_at DESC, c.session_id""", (folder_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def chat(self, account_id, chat_id):
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT c.* FROM workspace_chats c JOIN study_folders f ON f.id=c.folder_id
+                WHERE f.account_id=? AND c.session_id=?""", (account_id, chat_id)).fetchone()
+        if row is None:
+            raise NotFound("Чат не найден")
+        return dict(row)
+
+    def owns_session(self, chat_id):
+        with closing(self._connect()) as db:
+            return db.execute("SELECT 1 FROM workspace_chats WHERE session_id=?", (chat_id,)).fetchone() is not None
+
+    def topic_stats(self, account_id):
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT c.study_topic AS topic, count(*) AS chats,
+                sum(CASE WHEN json_extract(s.payload, '$.status')='completed' THEN 1 ELSE 0 END) AS solved
+                FROM workspace_chats c JOIN study_folders f ON f.id=c.folder_id JOIN sessions s ON s.id=c.session_id
+                WHERE f.account_id=? AND c.review_key IS NULL GROUP BY c.study_topic""", (account_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_review(self, review_key):
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT session_id FROM workspace_chats WHERE review_key=?", (review_key,)).fetchone()
+        return row["session_id"] if row else None
+
+    def context(self, folder, exclude=""):
+        if folder["free"]:
+            return {}
+        with closing(self._connect()) as db:
+            rows = db.execute("""SELECT s.payload FROM workspace_chats c JOIN sessions s ON s.id=c.session_id
+                WHERE c.folder_id=? AND c.session_id<>?
+                ORDER BY c.created_at DESC, c.session_id LIMIT 4""", (folder["id"], exclude)).fetchall()
+        history = []
+        for row in rows:
+            session = json.loads(row["payload"])
+            history.append({"task": session["task"][:450], "completed": session["status"] == "completed",
+                            "student_notes": [message["content"][:350] for message in session["messages"] if message["role"] == "user"][-2:]})
+        return {"topic": folder["topic"], "materials": folder["material"], "previous_chats": history}
