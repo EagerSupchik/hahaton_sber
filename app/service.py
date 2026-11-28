@@ -8,9 +8,9 @@ from typing import Protocol
 from uuid import uuid4
 
 from app import prompts
-from app.gigachat import ProviderFormatError
+from app.gigachat import ProviderError, ProviderFormatError
 from app.models import Assessment, Message, Session
-from app.pedagogy import asks_for_answer, question_is_structurally_safe, safe_fallback
+from app.pedagogy import asks_for_answer, question_is_structurally_safe, question_key, safe_fallback
 from app.scenarios import SCENARIOS
 from app.store import Conflict, Store
 
@@ -42,20 +42,28 @@ class TutorService:
         self.store.create(session)
         return session.public()
 
-    def _question(self, context: dict, hint: bool) -> str:
-        try:
-            generated = self.client.complete_json(prompts.GUIDE, context)
-            question = generated.get("question") if set(generated) == {"question"} else None
-            if question_is_structurally_safe(question):
+    def _question(self, context: dict, fallback_kind: str, recent: set[str]) -> str:
+        for retry in (False, True):
+            try:
+                generated = self.client.complete_json(prompts.GUIDE, {**context, "retry": retry})
+                question = generated.get("question") if set(generated) == {"question"} else None
+                if not isinstance(question, str):
+                    continue
+                question = question.strip()
+                if not question_is_structurally_safe(question) or question_key(question) in recent:
+                    continue
                 audit = self.client.complete_json(prompts.AUDIT, {
                     "task": context["task"], "student_history": context["history"],
                     "student": context["student"], "candidate_question": question})
                 if set(audit) == {"safe"} and audit["safe"] is True:
                     return question
-        except ProviderFormatError:
-            # Never display malformed model output; use an answer-free question.
-            pass
-        return safe_fallback(hint)
+            except ProviderFormatError:
+                continue
+            except ProviderError:
+                if not retry:
+                    raise
+                break
+        return safe_fallback(fallback_kind, recent)
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
@@ -76,16 +84,19 @@ class TutorService:
                 raise Conflict("Занятие завершено; начните новое")
             if session.turn_count >= 100:
                 raise Conflict("Достигнут лимит занятия; начните новую сессию")
+            history = session.messages[-24:]
+            recent_questions = [message.content for message in history if message.role == "assistant"][-3:]
+            recent = {question_key(question) for question in recent_questions}
             context = {"task": session.task, "student": text,
-                       "history": [asdict(message) for message in session.messages[-24:]],
+                       "history": [asdict(message) for message in history], "recent_questions": recent_questions,
                        "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                        "difficulty": session.difficulty, "hint": hint}
             if asks_for_answer(text):
-                question = "Какой свой шаг ты можешь предложить, чтобы мы продолжили разбирать задачу вместе?"
+                question = safe_fallback("direct_answer", recent)
             elif hint:
                 session.difficulty = max(1, session.difficulty - 1)
                 context["difficulty"] = session.difficulty
-                question = self._question(context, hint=True)
+                question = self._question(context, "hint", recent)
             else:
                 try:
                     assessment = Assessment.parse(self.client.complete_json(prompts.ASSESS, context))
@@ -117,7 +128,7 @@ class TutorService:
                     question = "Как бы ты объяснил ход своего решения другому студенту?"
                 else:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
-                    question = self._question(context, hint=False)
+                    question = self._question(context, assessment.quality, recent)
             session.messages.extend([Message("user", text), Message("assistant", question)])
             session.last_question = question
             session.turn_count += 1
