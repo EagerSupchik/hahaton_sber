@@ -22,9 +22,10 @@ ATTEMPT = re.compile(
 START_REQUEST = re.compile(
     r"^(?:(?:я\s+)?(?:конкретно\s+)?спрашиваю[,:]?\s+)?"
     r"(?:с чего\s+(?:(?:мне|можно|лучше|нужно)\s+){0,2}начать|"
-    r"как\s+(?:мне\s+)?начать(?:\s+решать)?|что\s+(?:мне\s+)?делать\s+дальше)"
+    r"как\s+(?:мне\s+)?начать(?:\s+решать)?)"
     r"(?:\s+(?:решение|эту задачу))?[?!.…]*$"
 )
+CONTINUE_REQUEST = re.compile(r"(?:а\s+)?(?:что\s+(?:(?:мне\s+)?делать\s+)?дальше|как\s+(?:мне\s+)?продолжить|дальше)")
 CLARIFICATION = re.compile(
     r"(?:что (?:ты )?имеешь в виду|что от меня требуется|что (?:именно )?нужно сделать(?: с [^?!.=→]{1,60})?|"
     r"(?:я )?не понимаю (?:твой |этот |предыдущий )?вопрос|"
@@ -42,6 +43,8 @@ SIMPLIFY_EXPLANATION = re.compile(r"^(?:объясни(?:те)?|переформ
 
 def dialogue_intent(text: str) -> str:
     value = normalized(text).strip(" ?!.…")
+    if CONTINUE_REQUEST.fullmatch(value):
+        return "continue"
     # Match clarification-only turns, so an answer followed by a question still gets assessed.
     if CLARIFICATION.fullmatch(value):
         return "clarify"

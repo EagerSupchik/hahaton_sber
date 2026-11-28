@@ -75,6 +75,12 @@ class GigaChatTests(unittest.TestCase):
         with self.assertRaises(ProviderFormatError):
             self.client.complete_json(prompts.ASSESS, {})
 
+    def test_recovery_accepts_a_plain_text_hint_without_question_mark(self):
+        text = "Проверь, что можно узнать о дроби рядом с точкой."
+        self.client._opener.open.side_effect = [self.token(), completion(text)]
+        reply = self.client.complete_json(prompts.RECOVER_GUIDE, {})
+        self.assertEqual(reply, {"explanation": text, "question": ""})
+
     def test_network_failure_is_sanitized(self):
         self.client._opener.open.side_effect = URLError("secret token test-key")
         with self.assertRaises(ProviderError) as caught:

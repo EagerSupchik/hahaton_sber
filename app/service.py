@@ -14,10 +14,7 @@ from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
-from app.pedagogy import (
-    asks_for_answer, explanation_structure_rejection, is_generic_question, prepare_question,
-    question_focus_key, question_structure_rejection, reply_parts,
-)
+from app.pedagogy import asks_for_answer, direct_hint_rejection, normalized, prepare_question, reply_parts
 from app.scenarios import SCENARIOS
 from app.scaffolding import asks_for_simplification, asks_where_to_start, dialogue_intent
 from app.store import Conflict, Store
@@ -28,8 +25,9 @@ class ModelClient(Protocol):
 
 
 LOGGER = logging.getLogger(__name__)
-STUDY_GUIDANCE = "Не удалось подобрать новый вопрос. Твоё сообщение сохранено."
-AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
+STUDY_GUIDANCE = "Можно продолжить разбор."
+AUDIT_REJECTIONS = {"leak", "math_error"}
+AUDIT_ADVISORIES = {"generic", "repeat", "misaligned", "format_or_policy"}
 
 
 class TutorService:
@@ -88,22 +86,23 @@ class TutorService:
             if not question:
                 explanation, question = "", explanation
         question = prepare_question(question)
-        if explanation and (reason := explanation_structure_rejection(explanation)):
+        reply = " ".join(part for part in (explanation, question) if part)
+        if not reply:
+            return None, "guide", "invalid_format"
+        if reason := direct_hint_rejection(reply, context["task"], context["student"]):
             return None, "structure", reason
         intent = context["dialogue_intent"]
-        if question or not explanation or intent != "clarify":
-            if reason := question_structure_rejection(question, context["task"], context["student"]):
-                return None, "structure", reason
-        if question and is_generic_question(question):
-            return None, "pedagogy", "generic"
-        focus = question_focus_key(question) if question else ""
-        explaining_current = intent in {"clarify", "purpose"} and focus == question_focus_key(context["last_question"])
-        if focus and not explaining_current and any(
-            focus == question_focus_key(previous) for previous in context["recent_questions"]
+        key = normalized(question).rstrip("?.! ")
+        last_key = normalized(context["last_question"]).rstrip("?.! ")
+        explaining_current = explanation and intent in {"clarify", "purpose"} and key == last_key
+        if key and not explaining_current and any(
+            key == normalized(previous).rstrip("?.! ") for previous in context["recent_questions"]
         ):
             return None, "pedagogy", "repeat"
+        if not key and any(message["role"] == "assistant" and normalized(message["content"]) == normalized(reply)
+                           for message in context["history"]):
+            return None, "pedagogy", "repeat"
 
-        reply = " ".join(part for part in (explanation, question) if part)
         try:
             audit = self.client.complete_json(prompts.AUDIT, {
                 "task": context["task"], "student_history": context["history"], "student": context["student"],
@@ -112,28 +111,36 @@ class TutorService:
                 "prior_tutor_replies": [message["content"] for message in context["history"] if message["role"] == "assistant"],
             })
         except ProviderFormatError:
-            return None, "audit", "invalid_format"
+            self._record("audit", "invalid", "invalid_format")
         except ProviderError:
-            return None, "audit", "provider_error"
-        if set(audit) != {"safe", "reason"} or not isinstance(audit["reason"], str):
-            return None, "audit", "invalid_format"
-        if audit["safe"] is True and audit["reason"] == "ok":
-            return reply, "audit", "ok"
-        if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
-            return None, "audit", audit["reason"]
-        return None, "audit", "invalid_format"
+            self._record("audit", "invalid", "provider_error")
+        else:
+            reason = audit.get("reason")
+            verdict = audit.get("safe")
+            if verdict is False and isinstance(reason, str):
+                if reason in AUDIT_REJECTIONS:
+                    return None, "audit", reason
+                if reason in AUDIT_ADVISORIES:
+                    self._record("audit", "advisory", reason)
+            elif verdict is True and reason == "ok":
+                self._record("audit", "accepted", "ok")
+        return reply, "guide", "ok"
 
     def _question(self, context: dict) -> str | None:
         depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
         level = "focused" if depth >= 3 else "narrow" if depth else "observe"
         context = {**context, "hint_level": level}
         attempts = []
-        recover = context.get("after_guidance") and context.get("turn_kind") in {"scaffold", "opening"}
+        recover = context.get("after_guidance") and context.get("turn_kind") in {"scaffold", "opening", "continue"}
         for attempt in range(2):
             system = prompts.RECOVER_GUIDE if recover or attempt else prompts.GUIDE
             candidate_context = context
             if system == prompts.RECOVER_GUIDE:
-                candidate_context = {**context, "last_question": "", "scaffold_origin": ""}
+                candidate_context = {
+                    key: value for key, value in context.items()
+                    if key not in {"learning_plan", "mistakes", "assessment", "scaffold_return_goal"}
+                }
+                candidate_context.update(last_question="", scaffold_origin="")
             if attempts:
                 candidate_context = {**candidate_context, "repair_reason": reason}
             try:
@@ -142,7 +149,6 @@ class TutorService:
                 LOGGER.warning("tutor_question provider_error attempt=%d previous=%s", attempt + 1, attempts)
                 raise
             if reply is not None:
-                self._record("audit", "accepted", "ok")
                 self._record("reply", "generated")
                 if attempts:
                     LOGGER.info("tutor_question recovered attempt=%d previous=%s", attempt + 1, attempts)
@@ -261,6 +267,9 @@ class TutorService:
                                scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
                 question = self._question(context)
                 self._record("reply", "scaffold")
+            elif context["dialogue_intent"] == "continue":
+                context["turn_kind"] = "continue"
+                question = self._question(context)
             elif session.last_question and context["dialogue_intent"] in {"clarify", "purpose", "feedback"}:
                 question = self._question(context)
             else:

@@ -127,8 +127,11 @@ class GigaChatClient:
             try:
                 data = json.loads(content)
             except json.JSONDecodeError:
-                if system in {GUIDE, RECOVER_GUIDE} and content.endswith("?") and not content.startswith(("{", "[", "```")):
-                    return {"question": content}
+                if content and not content.startswith(("{", "[", "```")):
+                    if system in {GUIDE, RECOVER_GUIDE} and content.endswith("?"):
+                        return {"question": content}
+                    if system == RECOVER_GUIDE:
+                        return {"explanation": content, "question": ""}
                 raise
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")

@@ -63,6 +63,10 @@ DIFFERENTIABILITY_CLAIM = re.compile(
     r"\b(?:производная существует|дифференцируема)\b.{0,45}\bобласт\w* определени\w*|"
     r"\b(?:задает|определяет) област\w*.{0,35}\bпроизводная существует\b"
 )
+ANSWER_CLAIM = re.compile(
+    r"(?:^|[.!?]\s+)(?:(?:итак|значит|следовательно)[,:]?\s+)?"
+    r"(?:(?:ответ|итог|предел)\s*(?::|=|равен\b|—)|решение\s*:)"
+)
 
 
 def _math_text(text: str) -> str:
@@ -103,8 +107,28 @@ def prepare_question(text: object) -> object:
     return text
 
 
+def _prescribed_transformation(candidate: str, source: str, *, focused_hint: bool = False) -> str | None:
+    if not focused_hint and any(method.search(candidate) and not method.search(source) for method in PRESCRIBED_METHODS):
+        return "prescribed_method"
+    if any(step.search(candidate) and not step.search(source) for step in PRESCRIBED_STEPS):
+        return "prescribed_step"
+    return None
+
+
+def direct_hint_rejection(reply: str, task: str, student: str) -> str | None:
+    """Keep a narrow check for explicit answers and unintroduced transformations."""
+    candidate = normalized(reply)
+    if ANSWER_CLAIM.search(candidate):
+        return "explicit_answer"
+    if re.search(r"\b(?:без|запрещ\w*)[^.]{0,45}лопитал", normalized(task)) and re.search(
+        r"\b(?:использ\w*|примен\w*|воспольз\w*)\b[^.?!]{0,45}\bлопитал", candidate
+    ) and not re.search(r"\b(?:не|нельзя)\s+(?:использ\w*|примен\w*|воспольз\w*)", candidate):
+        return "forbidden_method"
+    return _prescribed_transformation(candidate, normalized(task + " " + student))
+
+
 def question_structure_rejection(text: object, task: str = "", student: str = "", *, focused_hint: bool = False) -> str | None:
-    """Check question shape and grounding before the semantic audit."""
+    """Check the full question format used in the offline evaluation."""
     if not isinstance(text, str) or not 10 <= len(text) <= 350:
         return "type_or_length"
     if not text.endswith("?") or text.count("?") != 1:
@@ -123,10 +147,8 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
     source_text = normalized(task + " " + student)
     if re.search(r"\bлопитал\w*\b", candidate) and re.search(r"\b(?:без|запрещ\w*)[^.]{0,45}лопитал", normalized(task)):
         return "forbidden_method"
-    if not focused_hint and any(method.search(candidate) and not method.search(source_text) for method in PRESCRIBED_METHODS):
-        return "prescribed_method"
-    if any(step.search(candidate) and not step.search(source_text) for step in PRESCRIBED_STEPS):
-        return "prescribed_step"
+    if reason := _prescribed_transformation(candidate, source_text, focused_hint=focused_hint):
+        return reason
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
         fragment = suffix.rstrip("?").strip()

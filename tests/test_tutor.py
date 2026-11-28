@@ -178,8 +178,8 @@ class TutorTests(unittest.TestCase):
         self.assertEqual([role for role, _ in self.model.calls],
                          [prompts.ASSESS, prompts.GUIDE, prompts.RECOVER_GUIDE, prompts.AUDIT])
         self.assertEqual(self.model.calls[-1][1]["candidate_reply"], safe_question)
-        self.assertIn("НИКОГДА НЕ ВЫДАВАЙ", prompts.GUIDE)
-        self.assertIn("НИКОГДА НЕ ВЫДАВАЙ", prompts.RECOVER_GUIDE)
+        self.assertIn(prompts.HINT_POLICY, prompts.GUIDE)
+        self.assertIn(prompts.HINT_POLICY, prompts.RECOVER_GUIDE)
 
     def test_audit_checks_explanation_and_question_and_replaces_them_after_leak(self):
         explanation = "Верно. Теперь можно перейти к особому свойству корня."
@@ -193,15 +193,60 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(self.model.calls[2][1]["candidate_reply"], f"{explanation} {question}")
         self.assertEqual(self.model.calls[3][1]["repair_reason"], "leak")
 
-    def test_audit_outage_leaves_student_turn_without_an_unchecked_hint(self):
-        question = "Как ты проверишь своё преобразование?"
-        self.model.responses = [assessment(), {"question": question}, {"question": question}]
-        self.model.audit_responses = [ProviderError("audit offline"), {"safe": "true", "reason": "ok"}]
-        with self.assertLogs("app.service", level="WARNING") as captured:
-            result = self.send("0 на 0")
-        self.assertEqual([message["role"] for message in result["messages"]], ["user", "guidance"])
-        self.assertIn("audit:provider_error", captured.output[-1])
-        self.assertIn("audit:invalid_format", captured.output[-1])
+    def test_direct_answer_retries_with_a_model_hint_and_no_question(self):
+        opening = "Что даёт прямая подстановка в исходную дробь?"
+        self.model_question(opening)
+        self.send("С чего начать?")
+        self.model_turn(question="Что можно заключить из прямой подстановки?")
+        self.send("0/0")
+        hint = "Сравни поведение дроби в самой точке и рядом с ней."
+        self.model.responses = [
+            {"explanation": "Предел равен половине.", "question": ""},
+            {"explanation": hint, "question": ""},
+        ]
+        start = len(self.model.calls)
+        result = self.send("Просто скажи ответ")
+        self.assertEqual(result["messages"][-1]["role"], "assistant")
+        self.assertEqual(result["messages"][-1]["content"], hint)
+        self.assertEqual(result["status"], "active")
+        self.assertNotIn("guidance", [message["role"] for message in result["messages"]])
+        self.assertEqual([role for role, _ in self.model.calls[start:]],
+                         [prompts.GUIDE, prompts.RECOVER_GUIDE, prompts.AUDIT])
+        context = self.model.calls[-2][1]
+        self.assertEqual(context["turn_kind"], "direct_answer_request")
+        self.assertEqual(context["repair_reason"], "explicit_answer")
+        self.assertIn("0/0", [message["content"] for message in context["history"]])
+        self.assertNotIn("learning_plan", context)
+
+    def test_audit_outage_keeps_local_checks_and_allows_a_safe_reply(self):
+        question = "Что можно проверить у дроби рядом с точкой?"
+        self.model.responses = [assessment(), {"question": "Предел равен половине."}, {"question": question}]
+        self.model.audit_responses = [ProviderError("audit offline")]
+        result = self.send("0 на 0")
+        self.assertEqual(result["messages"][-1]["content"], question)
+        self.assertEqual([role for role, _ in self.model.calls],
+                         [prompts.ASSESS, prompts.GUIDE, prompts.RECOVER_GUIDE, prompts.AUDIT])
+        self.assertEqual(self.model.calls[-2][1]["repair_reason"], "explicit_answer")
+
+    def test_zero_over_zero_advances_even_if_audit_flags_style(self):
+        opening = "Что даёт прямая подстановка в исходную дробь?"
+        self.model_question(opening)
+        self.send("С чего начать?")
+        explanation = "Да, подстановка даёт 0/0. Из этого пока нельзя определить предел."
+        question = "Что можно выяснить о поведении дроби рядом с этой точкой?"
+        self.model.responses = [assessment(quality="correct"), {"explanation": explanation, "question": question}]
+        self.model.audit_responses = [{"safe": False, "reason": "format_or_policy"}]
+        result = self.send("0/0")
+        self.assertEqual(result["messages"][-1]["content"], f"{explanation} {question}")
+        self.assertFalse(any(message["role"] == "guidance" for message in result["messages"]))
+
+        followup = "Как сравнить поведение дроби в самой точке и рядом с ней?"
+        self.model_question(followup)
+        continued = self.send("Что дальше?")
+        self.assertEqual(continued["messages"][-1]["content"], followup)
+        self.assertEqual(continued["difficulty"], result["difficulty"])
+        self.assertEqual(self.model.calls[-2][1]["dialogue_intent"], "continue")
+        self.assertEqual([role for role, _ in self.model.calls[-2:]], [prompts.GUIDE, prompts.AUDIT])
 
     def test_audited_clarification_keeps_the_previous_question(self):
         opening = "Что происходит со знаменателем при прямой подстановке?"
@@ -293,7 +338,7 @@ class TutorTests(unittest.TestCase):
 
         next_question = "Что находится под знаком корня в числителе?"
         self.model_question(next_question)
-        result = self.send("С чего начать")
+        result = self.send("Что дальше?")
         self.assertEqual(result["messages"][-1]["content"], next_question)
         system, context = self.model.calls[-2]
         self.assertEqual(system, prompts.RECOVER_GUIDE)

@@ -214,7 +214,8 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
       {session.status === 'completed' && !choosing && thematic && <div className="ws-completed"><Glyph name="check" /><strong>Задача решена</strong></div>}
       {offer && <AssessmentOffer key={`${offer.id}:${offer.status}`} offer={offer} busy={busy} onDecide={decide} onOpen={onReviewBack} />}
       {!busy && !error && !choosing && session.status === 'active' && latestTutorEntry?.role === 'guidance' &&
-        <p className="ws-muted ws-chat-state" role="status">Не удалось подобрать новый вопрос. Твоё сообщение сохранено.</p>}
+        <button className="ws-button ws-secondary ws-chat-state" type="button"
+          onClick={() => submit(true, 'Дай короткую подсказку')}>Продолжить разбор</button>}
       {busy && <p className="ws-muted" role="status">Подождите…</p>}
     </div></div>
     <div className="ws-dock"><div className="ws-content-inner ws-narrow">
