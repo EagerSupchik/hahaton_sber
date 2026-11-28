@@ -71,8 +71,19 @@ def _grade_generated(client, exercise: Exercise, text: str, format: str) -> str:
         context["format"] = format
     verdict = client.complete_json(prompts.GRADE_COURSE, context)
     status = verdict.get("status") if set(verdict) == {"status"} else None
-    if not isinstance(status, str) or status not in {"verified", "insufficient_reasoning", "incorrect"}:
+    if not isinstance(status, str) or status not in {"verified", "insufficient_reasoning", "incorrect", "not_submission"}:
         raise ProviderFormatError("Некорректный вердикт проверочной. Попробуйте повторить отправку.")
+    if status == "verified":
+        # The grading verdict sees the reference. Confirm positive credit in
+        # a separate role with only the task and the learner's own submission.
+        verdict = client.complete_json(prompts.VERIFY_COMPLETION, {
+            "task": exercise.task, "student_history": [text], "tutor_history": [],
+            "mode": "assessment_short" if format == "short" else "assessment",
+        })
+        if set(verdict) != {"confirmed"} or type(verdict["confirmed"]) is not bool:
+            raise ProviderFormatError("Некорректный вердикт экзаменатора")
+        if not verdict["confirmed"]:
+            return "unconfirmed"
     return "incorrect" if format == "short" and status == "insufficient_reasoning" else status
 
 
@@ -98,6 +109,8 @@ def grade_submission(client, exercise: Exercise, text: str, *, format="explained
         }))
     except ValueError:
         raise ProviderFormatError("Некорректный формат оценки проверочной") from None
+    if assessment.quality == "off_topic":
+        return "not_submission"
     if assessment.quality == "incorrect":
         return "incorrect"
     if not assessment.should_verify(text, [text]):

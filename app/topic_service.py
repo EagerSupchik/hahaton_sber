@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
+from app.dialogue_security import contains_control, is_extraction_request, is_off_topic
 from app.mastery import task_key
 from app.pedagogy import normalized
 from app.pedagogy import safe_fallback
@@ -203,16 +204,19 @@ class TopicService:
                 state = self._load(db, learner, trajectory_id)
             if state["version"] != version:
                 raise Conflict("Версия траектории устарела")
-            update(state)
-            state["version"] += 1
+            changed = update(state) is not False
+            if changed:
+                state["version"] += 1
             response = self._public(state)
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 replay = self._receipt(db, learner, request_id, signature)
                 if replay is not None:
                     return replay
-                if not db.execute("UPDATE topic_trajectories SET state=?,version=? WHERE id=? AND learner=? AND version=?",
-                                  (_json(state), state["version"], trajectory_id, learner, version)).rowcount:
+                if changed and not db.execute("UPDATE topic_trajectories SET state=?,version=? WHERE id=? AND learner=? AND version=?",
+                                              (_json(state), state["version"], trajectory_id, learner, version)).rowcount:
+                    raise Conflict("Траектория изменилась. Обновите состояние")
+                if not changed and self._load(db, learner, trajectory_id)["version"] != version:
                     raise Conflict("Траектория изменилась. Обновите состояние")
                 self._write_receipt(db, learner, request_id, signature, response)
             return response
@@ -234,6 +238,8 @@ class TopicService:
         def update(state):
             if state["status"] != "diagnosis":
                 raise Conflict("Диагностика уже закончена")
+            if contains_control(text) or is_extraction_request(text) or is_off_topic(text):
+                return False
             checkpoints = self._checkpoints(state)
             checkpoint = checkpoints[len(state["diagnosis"])]
             state["diagnosis"][checkpoint.id] = checkpoint.observes(text)
@@ -336,6 +342,8 @@ class TopicService:
             result = assessor.submit(learner, before["assessment_id"], exercise_id=exercise_id,
                                      text=text, request_id=request_id, expected_version=before["version"])
             state["assessment"] = result
+            if "notice" in result:
+                return False
             if result["status"] == "completed":
                 done = set(state.get("established", [])) | {
                     item["topic"] for item in state["completed"] if item["hint_count"] == 0

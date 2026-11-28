@@ -130,6 +130,8 @@ class GenerationModel:
             if self.fail_grade:
                 raise ProviderError("Временная ошибка модели")
             return {"status": "verified" if context["student"].startswith("Обосновываю") else "incorrect"}
+        if system == prompts.VERIFY_COMPLETION:
+            return {"confirmed": True}
         raise AssertionError("Unexpected provider call")
 
 
@@ -163,6 +165,37 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(current["version"], 1)
         self.assertEqual(self.request("GET", f"/api/sessions/{session['id']}")[1], current)
+
+    def test_clarification_uses_existing_public_message_on_both_chat_routes(self):
+        explanation = "Речь об ограничении для переменной из предыдущего вопроса."
+        question = "Какая часть условия задаёт это ограничение?"
+
+        class Model:
+            def complete_json(self, system, context):
+                if system == prompts.GUIDE:
+                    return {"explanation": explanation, "question": question}
+                if system == prompts.AUDIT:
+                    return {"safe": True, "reason": "ok"}
+                raise AssertionError("Unexpected provider call")
+
+        self.start_workspace(Model())
+        _, headers = self.workspace_account()
+        folders = self.request("GET", "/api/workspace/folders", headers=headers)[1]
+        for create, chat_prefix, auth in (
+            ("/api/sessions", "/api/sessions", {}),
+            (f"/api/workspace/folders/{folders[0]['id']}/chats", "/api/workspace/chats", headers),
+        ):
+            with self.subTest(route=create):
+                code, session = self.request("POST", create, {"task": "Найди производную функции sqrt(x)"}, auth)
+                self.assertEqual(code, 201)
+                route = f"{chat_prefix}/{session['id']}/messages"
+                body = {"text": "Что ты имеешь в виду?", "request_id": str(uuid4()), "expected_version": 0}
+                code, updated = self.request("POST", route, body, auth)
+                self.assertEqual((code, updated["version"]), (200, 1))
+                message = updated["messages"][-1]
+                self.assertEqual(set(message), {"role", "content", "created_at"})
+                self.assertEqual(message["content"], f"{explanation} {question}")
+                self.assertEqual(self.request("POST", route, body, auth), (code, updated))
 
     def test_foreign_origin_and_host(self):
         self.assertEqual(self.request("GET", "/api/health", headers={"Host": "evil.example"})[0], 403)
@@ -209,6 +242,14 @@ class HandlerTests(unittest.TestCase):
         url = f"/api/ai/assessments/{work['assessment_id']}"
         self.assertEqual(self.request("GET", url, headers={"X-Study-Key": str(uuid4())})[0], 404)
         self.assertNotIn("answer", work["exercise"])
+        notice = {"exercise_id": work["exercise"]["exercise_id"], "text": "Что от меня требуется?",
+                  "expected_version": 0, "request_id": str(uuid4())}
+        before = len(model.calls)
+        code, clarified = self.request("POST", url + "/submissions", notice, headers)
+        self.assertEqual((code, clarified["version"], clarified["question_index"]), (200, 0, 1))
+        self.assertIn("кратко обоснуй", clarified["notice"])
+        self.assertEqual(len(model.calls), before)
+        self.assertEqual(self.request("POST", url + "/submissions", notice, headers), (code, clarified))
         submission = {"exercise_id": work["exercise"]["exercise_id"], "text": "Обосновываю правило суммы",
                       "expected_version": 0, "request_id": str(uuid4())}
         model.fail_grade = True
@@ -282,7 +323,7 @@ class HandlerTests(unittest.TestCase):
                             "conclusion_quote": "", "reasoning_quote": ""}
                 if system == prompts.GUIDE:
                     self.last_context = context
-                    return {"question": "Какое правило применимо к каждому слагаемому?"}
+                    return {"explanation": "", "question": "Какое правило применимо к каждому слагаемому?"}
                 if system == prompts.AUDIT:
                     return {"safe": True, "reason": "ok"}
                 return super().complete_json(system, context)
@@ -298,6 +339,8 @@ class HandlerTests(unittest.TestCase):
         original = self.request("POST", base + "/chats", {"task": "Найди производную многочлена"}, headers)[1]
         self.request("POST", f"/api/workspace/chats/{original['id']}/messages", {
             "text": "Дай ответ", "request_id": str(uuid4()), "expected_version": 0}, headers)
+        self.request("POST", f"/api/workspace/chats/{original['id']}/messages", {
+            "text": "Я рассмотрел слагаемые отдельно", "request_id": str(uuid4()), "expected_version": 1}, headers)
         for folder_path in (base, free):
             session = self.request("POST", folder_path + "/chats", {"task": "Найди производную функции x²"}, headers)[1]
             route = f"/api/workspace/chats/{session['id']}/messages"
@@ -307,7 +350,9 @@ class HandlerTests(unittest.TestCase):
             if folder_path == base:
                 context = model.last_context["study_context"]
                 self.assertEqual(context["materials"], "Правило суммы")
-                self.assertEqual(context["previous_chats"][0]["student_notes"], ["Дай ответ"])
+                notes = context["previous_chats"][0]["student_notes"]
+                self.assertIn("Я рассмотрел слагаемые отдельно", notes)
+                self.assertNotIn("Дай ответ", notes)
                 self.assertEqual(context["progress"]["chats"], 2)
             else:
                 self.assertNotIn("study_context", model.last_context)

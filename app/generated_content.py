@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 from app.assessment_tasks import Exercise
+from app.dialogue_security import clean_context, contains_control
 from app.gigachat import ProviderFormatError
 from app.pedagogy import normalized
 from app.prompts import GENERATE_CHOICES, GENERATE_COURSE, VERIFY_COURSE
@@ -28,9 +29,10 @@ def validate_selection(topic, difficulty):
 
 def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, study_context=None, format="explained"):
     validate_selection(topic, difficulty)
-    context = {"topic": TOPICS[topic], "difficulty": difficulty, "count": count, "excluded": list(excluded)}
+    context = {"topic": TOPICS[topic], "difficulty": difficulty, "count": count, "excluded": clean_context(list(excluded))}
     if format != "explained":
         context["format"] = format
+    study_context = clean_context(study_context)
     if study_context:
         context["study_context"] = study_context
     excluded_keys = {normalized(formula) for formula in excluded}
@@ -65,7 +67,9 @@ def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, 
                     cleaned_item["options"] = options
                 item = cleaned_item
                 formula_key = normalized(item["formula"])
-                if formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>"):
+                if (formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>")
+                        or any(contains_control(value) for value in item.values() if isinstance(value, str))
+                        or any(contains_control(option) for option in item.get("options", ()))):
                     break
                 cleaned.append(item)
                 formulas.add(formula_key)
