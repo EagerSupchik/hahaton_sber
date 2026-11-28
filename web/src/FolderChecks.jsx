@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRequestId, request } from './api.js';
 import { assessmentFormats, folderPath } from './FolderStudy.jsx';
-import { AnswerText, Problem } from './MathContent.jsx';
+import { Problem } from './MathContent.jsx';
+import { plainMathText } from './math-format.js';
 import { MAX_TEXT } from './study.js';
 import { ErrorNotice } from './WorkspacePanels.jsx';
 import { Glyph } from './WorkspaceIcons.jsx';
@@ -107,7 +108,7 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
         <Problem task={work.exercise.task} />
         {work.format === 'choice' ? <fieldset className="ws-check-options" disabled={busy}><legend>Выбери ответ</legend>
           {work.exercise.options?.map((option, index) => <label key={option}><input name="answer" type="radio" value={index} checked={draft.text === String(index)}
-            onChange={() => changeDraft({ text: String(index) })} /><AnswerText text={option} /></label>)}</fieldset> :
+            onChange={() => changeDraft({ text: String(index) })} />{plainMathText(option)}</label>)}</fieldset> :
           work.format === 'short' ? <label>Ответ<input maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label> :
           <label>Твоё решение<textarea rows={6} maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label>}
         {work.notice && <p className="ws-muted" role="status">{work.notice}</p>}
@@ -117,7 +118,7 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
     {work?.status === 'completed' && <>
       <div className="ws-check-summary ws-check-result"><span className="ws-avatar"><Glyph name="check" /></span><div><strong>Работа завершена</strong><p>{work.result.recommendation}</p></div><b>{score(work)}</b></div>
       {work.result.reviews.length > 0 && <div className="ws-review-list"><h2>Что разобрать</h2>{work.result.reviews.map(item => <article key={item.exercise.exercise_id}>
-        <Problem task={item.exercise.task} /><p className="ws-muted">{item.status === 'incorrect' ? 'Неверный ответ' : 'Недостаточно обоснования'}</p><p><AnswerText text={item.submission} /></p>
+        <Problem task={item.exercise.task} /><p className="ws-muted">{item.status === 'incorrect' ? 'Неверный ответ' : 'Недостаточно обоснования'}</p><p>{plainMathText(item.submission)}</p>
         <button type="button" className="ws-button ws-secondary" disabled={busy} onClick={() => run(async () => {
           const session = await request(`${endpoint}/${work.assessment_id}/review`, { exercise_id: item.exercise.exercise_id });
           if (mounted.current) onReview(session.id);

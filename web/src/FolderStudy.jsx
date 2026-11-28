@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { createRequestId, request } from './api.js';
-import { MathText, Problem } from './MathContent.jsx';
+import { Problem } from './MathContent.jsx';
+import { plainMathText } from './math-format.js';
 import { loadSolutionFiles, readSolutionFile, saveSolutionFile, solutionText, SOLUTION_TYPES } from './solution-files.js';
 import { SolutionAttachment } from './StudyPanels.jsx';
 import { MAX_TEXT, TOPICS } from './study.js';
@@ -29,7 +30,7 @@ export function FolderSidebar({ folder, tab, chatId, onBack, onChat, onNew, onCh
 export function FolderOverview({ folder, onChat, onNew, creating }) {
   return <div className="ws-content-inner ws-folder-overview">
     <header className="ws-page-title"><div><h1>{folder.name}</h1>{folder.free ? <p>Каждый чат начинается с чистого листа.</p> : folder.name !== folder.topic && <p>{folder.topic}</p>}</div></header>
-    {folder.material && <details className="ws-material"><summary>Материалы темы</summary><p><MathText text={folder.material} /></p></details>}
+    {folder.material && <details className="ws-material"><summary>Материалы темы</summary><p>{folder.material}</p></details>}
     {folder.chats.length === 0 ? <div className="ws-empty"><span className="ws-hero-icon"><Glyph name="chat" size={32} /></span><h2>Начни новый чат</h2>
       <button type="button" className="ws-button" disabled={creating} onClick={onNew}><Glyph name="plus" size={18} />{creating ? 'Открываем…' : 'Новый чат'}</button></div> :
       <div className="ws-check-history">{folder.chats.map(chat => <button key={chat.id} type="button" className="ws-history-item" onClick={() => onChat(chat.id)}>
@@ -186,7 +187,7 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
   const choosing = changing || session.choosing_subtopic;
   const tasks = new Map((session.tasks ?? (session.task ? [{ index: 0, task: session.task_display || session.task }] : [])).map(item => [item.index, item.task]));
   const offer = session.assessment_offer;
-  const reviewAnswer = reviewId && <div className="ws-review-answer"><strong>Ответ в проверочной</strong><p><MathText text={view.chat.review_text ?? ''} /></p></div>;
+  const reviewAnswer = reviewId && <div className="ws-review-answer"><strong>Ответ в проверочной</strong><p>{plainMathText(view.chat.review_text ?? '')}</p></div>;
   return <section className="ws-chat" aria-label="Учебный чат">
     <div className="ws-chat-scroll" ref={scroll}><div className="ws-content-inner ws-narrow">
       {reviewId && <button type="button" className="ws-link ws-inline" onClick={() => onReviewBack(reviewId)}><Glyph name="back" size={16} />К результату работы</button>}
@@ -196,7 +197,8 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
         {index === 0 && reviewAnswer}
         <article className={`ws-message ${['user', 'action'].includes(message.role) ? 'is-student' : 'is-tutor'}`}>
         {message.role === 'assistant' && <span className="ws-avatar"><Glyph name="logo" size={17} /></span>}
-        <div><small>{message.role === 'notice' ? 'Учебный чат' : message.role === 'assistant' ? 'Шаг' : 'Ты'}</small><p><MathText text={message.content} /></p>
+        <div>{(message.role === 'notice' || message.role === 'assistant') && <small>{message.role === 'notice' ? 'Учебный чат' : 'Шаг'}</small>}
+          <p>{plainMathText(message.content)}</p>
           {message.role === 'notice' && <button type="button" className="ws-link ws-inline" onClick={onTopics}>К темам<Glyph name="right" size={16} /></button>}
           {files[index] && <SolutionAttachment file={files[index]} />}</div>
       </article></Fragment>)}

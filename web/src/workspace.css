@@ -128,8 +128,7 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-chat-title { font-size: clamp(1.35rem, 2.8vw, 1.9rem); margin: 6px 0 19px; letter-spacing: -.04em; overflow-wrap: anywhere; }
 .ws-problem { margin: 6px 0 20px; overflow-wrap: anywhere; }
 .ws-problem p { font-family: Georgia, serif; font-size: clamp(1.03rem, 2.1vw, 1.22rem); line-height: 1.5; white-space: pre-wrap; }
-.math-display, .math-fallback { display: block; text-align: center; margin-block: 11px; padding: 4px; overflow: auto; font-family: 'Cambria Math', math, Georgia, serif; font-size: clamp(1.5rem, 4vw, 2.1rem); white-space: normal; }
-.math-inline { display: inline-block; max-width: 100%; font-family: 'Cambria Math', math, Georgia, serif; overflow-wrap: anywhere; }
+.math-display { display: block; text-align: center; margin-block: 11px; padding: 4px; overflow-wrap: anywhere; font-family: 'Cambria Math', math, Georgia, serif; font-size: clamp(1.5rem, 4vw, 2.1rem); white-space: pre-wrap; }
 .ws-review-answer { margin-bottom: 12px; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
 .ws-chat-state { margin-top: 15px; }
 .ws-message { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; }

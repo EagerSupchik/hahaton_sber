@@ -31,12 +31,10 @@ QUESTION_OPENING = re.compile(
     r"^(?:а\s+)?(?:как\w*|что|чем|чему|почему|зачем|где|когда|сколько|"
     r"к как\w+|при как\w+|в как\w+|можно ли|позволяет ли|меняется ли)\b"
 )
-MATH_FRAGMENT = re.compile(r"[a-z0-9α-ω√=+*/^→−≈≠≤≥×÷().\s-]+")
-MATH_NOTATION = re.compile(r"[√=+*/^→−≈≠≤≥×÷]|\w-\w")
+MATH_FRAGMENT = re.compile(r"[a-z0-9α-ω√∫∑∞=+*/^→−≈≠≤≥×÷().\s-]+")
+MATH_NOTATION = re.compile(r"[√∫∑=+*/^→−≈≠≤≥×÷]|\w-\w")
 SUBSTITUTION = re.compile(r"([a-zα-ω])=(-?\d+(?:\.\d+)?)")
-INLINE_MATH = re.compile(r"\\\(([^\n]+?)\\\)|(?<!\$)\$([^$\n]+)\$(?!\$)")
-MATH_MACROS = re.compile(r"\\(?:frac|dfrac|tfrac|sqrt|lim|sin|cos|tan|tg|ln|log|exp|cdot|times|div|to|rightarrow|"
-                         r"infty|triangle|angle|circ|leq|geq|neq|approx|left|right|quad|qquad|alpha|beta|theta|pi)\b|\\[,;!]")
+WRAPPED_TEXT = re.compile(r"\\\(([^\\\r\n]+)\\\)|(?<!\$)\$([^$\\\r\n]+)\$(?!\$)")
 
 
 def _math_text(text: str) -> str:
@@ -65,10 +63,10 @@ def _grounded_formula(fragment: str, sources: list[str], question: str) -> bool:
 
 
 def prepare_question(text: object) -> object:
-    """Restore punctuation only for an otherwise single interrogative clause."""
+    """Remove wrappers around plain text and restore a missing question mark."""
     if not isinstance(text, str):
         return text
-    text = text.strip(" ")
+    text = WRAPPED_TEXT.sub(lambda match: match[1] or match[2], text.strip(" "))
     if not text.endswith("?") and QUESTION_OPENING.match(normalized(text)):
         if text.endswith("."):
             text = text[:-1].rstrip()
@@ -86,16 +84,9 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
     if any(unicodedata.category(char) in {"Cc", "Cf"} for char in text):
         return "control_character"
     sources = [re.sub(r"\s+", "", _math_text(source)) for source in (task, student)]
-    candidate = normalized(INLINE_MATH.sub(" формула ", text))
-    for match in INLINE_MATH.finditer(text):
-        outlined = match[1] if match[1] is not None else match[2]
-        remaining = MATH_MACROS.sub("", outlined)
-        if not re.fullmatch(r"[a-zA-Z0-9α-ωΑ-Ω√=+*/^_{}→−≈≠≤≥×÷∞().,\-\s]*", remaining):
-            return "markup_or_code"
-        if not _grounded_formula(outlined, sources, candidate):
-            return "notation_not_in_source"
-    if re.search(r"[<>`$\\|{}\[\]∫∑]", candidate):
+    if re.search(r"[<>`$\\|{}\[\]]", text):
         return "markup_or_code"
+    candidate = normalized(text)
     if re.search(r"[.!;]", re.sub(r"(?<=\d)[.](?=\d)", "", candidate)):
         return "multiple_clauses"
     if re.search(r",\s*(?:и|а)\s+(?:как|что|куда|когда|почему|чему|каки[ейх])\b", candidate):
@@ -103,9 +94,7 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
         fragment = suffix.rstrip("?").strip()
-        if not QUESTION_OPENING.match(head) or (fragment != "формула" and (
-            not MATH_FRAGMENT.fullmatch(fragment) or not re.search(r"\d", fragment)
-        )):
+        if not QUESTION_OPENING.match(head) or not MATH_FRAGMENT.fullmatch(fragment) or not re.search(r"\d", fragment):
             return "multiple_clauses"
     if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)|неправильно", candidate):
         return "explicit_statement"
@@ -147,7 +136,7 @@ def is_generic_question(question: str) -> bool:
 
 def question_focus_key(question: str) -> str:
     """Group common rephrasings of the same direct-substitution calculation."""
-    text = normalized(INLINE_MATH.sub(lambda match: match[1] or match[2], question)).rstrip("? ")
+    text = normalized(WRAPPED_TEXT.sub(lambda match: match[1] or match[2], question)).rstrip("? ")
     if text.startswith("какое значение переменной") and re.search(r"подстав|подстанов", text):
         target = re.search(r"числител|знаменател|корн", text)
         return "substitution-input:" + (target[0] if target else "")

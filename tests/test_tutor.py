@@ -136,10 +136,12 @@ class TutorTests(unittest.TestCase):
         self.assertEqual(question_structure_rejection("Подставь ноль и запиши результат", task),
                          "question_shape")
 
-    def test_math_in_generated_question_is_renderable_and_still_grounded(self):
-        candidate = r"Какое число записано перед переменной в \(\sqrt{1+x}\)?"
-        self.model_question(candidate)
+    def test_markup_is_replaced_by_a_generated_plain_question(self):
+        self.model.responses.append({"question": r"Какое число записано в \(\sqrt{1+x}\)?"})
+        candidate = "Какое число записано перед переменной в sqrt(1+x)?"
+        self.model_question("Какое число записано перед переменной в $sqrt(1+x)$?")
         self.assertEqual(self.send("Я не понимаю")["messages"][-1]["content"], candidate)
+        self.assertEqual(self.model.calls[1][1]["repair_reason"], "markup_or_code")
         self.assertEqual(self.model.calls[-1][0], prompts.AUDIT)
         for expression in (r"$\frac{1}{2}$", r"$\sqrt{1+0}$", r"$\href{https://example.test}{x}$"):
             with self.subTest(expression=expression):

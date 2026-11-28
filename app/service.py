@@ -32,8 +32,8 @@ REPAIR_INSTRUCTIONS = {
     "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
     "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
     "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
-    "markup_or_code": "Оставь обычный текст. Для выражения из условия допустима встроенная запись с $...$.",
-    "notation_not_in_source": "Назови объект словами или процитируй обозначение из условия или шага студента.",
+    "markup_or_code": "Назови математический объект словами. Убери формулы и разметку.",
+    "notation_not_in_source": "Назови математический объект словами.",
     "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
     "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
     "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
@@ -88,7 +88,7 @@ class TutorService:
             raw = generated.get("question") if set(generated) == {"question"} else None
             question = prepare_question(raw)
             if question != raw:
-                self._record("structure", "normalized", "punctuation")
+                self._record("structure", "normalized", "format")
             review = (context.get("study_context") or {}).get("assessment_submission", "")
             sources = context["student"] + "\n" + review
             rejection = question_structure_rejection(question, context["task"], sources)

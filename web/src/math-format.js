@@ -1,7 +1,6 @@
 const MARKED_MATH = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([^\n]+?\\\)|(?<!\$)\$[^\n$]+?\$|```(?:latex|math|tex)[ \t]*\r?\n[\s\S]+?```)/giu;
 const DISPLAY = /^(?:\$\$|\\\[|```)/u;
-const FORMULA_MARKS = /[=+−∫∑Σ√→²³ⁿ^_]|\\[a-z]+|\//iu;
-const SIMPLE_RELATIONS = /(?<![\p{L}\p{N}_\\])([a-zα-ω](?:_[a-z0-9]+)?\s*(?:=|→|≤|≥|≠|->)\s*(?:[+−-]?\d+(?:[.,]\d+)?|∞|[a-zα-ω]))(?![\p{L}\p{N}_])/giu;
+const FORMULA_MARKS = /[=+−∫∑Σ√→²³ⁿ^_△∠°]|\\[a-z]+|\//iu;
 const OLD_PROBLEM = /^((?:вычисли|найди|реши)\s+(?:предел(?: функции)?|производную(?: функции)?|интеграл|уравнение))\s+(.+?)(\s+(?:при|если|без|на отрезке|где)\s+.*|\.(?:\s+[А-ЯЁ].*)?)?$/iu;
 
 export function stripMath(value) {
@@ -13,11 +12,29 @@ function isFormula(value) {
   return FORMULA_MARKS.test(value) && (!/[а-яё]/iu.test(value) || /\\(?:text|mathrm)\{/u.test(value));
 }
 
-export function mathSegments(value) {
-  return value.split(MARKED_MATH).flatMap((part, position) => {
-    if (position % 2) return [{ text: part, math: true, inline: !DISPLAY.test(part) }];
-    return part.split(SIMPLE_RELATIONS).map((text, index) => ({ text, math: Boolean(index % 2), inline: true }));
-  }).filter(part => part.text);
+const oldSymbols = {
+  int: '∫', sum: '∑', infty: '∞', to: '→', rightarrow: '→', triangle: '△', angle: '∠',
+  cdot: '·', times: '×', leq: '≤', geq: '≥', neq: '≠', approx: '≈',
+  alpha: 'α', beta: 'β', theta: 'θ', pi: 'π',
+};
+
+export function plainMathText(value) {
+  // Clean common notation in saved chats for display as plain text.
+  let text = value.replace(MARKED_MATH, block => stripMath(block))
+    .replace(/\\(?:left|right)\b/gu, '').replace(/\\(?:quad|qquad)\b|\\[,;]/gu, ' ')
+    .replace(/\^(?:\\circ|\{\\circ\})/gu, '°');
+  const groups = /\\sqrt\{([^{}]+)\}|\\(?:[dt]?frac)\{([^{}]+)\}\{([^{}]+)\}|\\(?:text|mathrm)\{([^{}]+)\}|\^\{([0-9]+)\}/gu;
+  let previous;
+  do {
+    previous = text;
+    text = text.replace(groups, (_, root, numerator, denominator, literal, power) => {
+      if (root) return `√(${root})`;
+      if (numerator) return `(${numerator})/(${denominator})`;
+      if (power) return [...power].map(digit => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(digit)]).join('');
+      return literal;
+    });
+  } while (text !== previous);
+  return text.replace(/\\([a-z]+)\b/gu, (source, word) => Object.hasOwn(oldSymbols, word) ? oldSymbols[word] : source);
 }
 
 function removeRepeatedFormula(instruction, formula) {
@@ -35,7 +52,10 @@ export function splitProblem(task) {
   const text = task.trim();
   const lines = text.split(/\r?\n/u);
   const last = lines.at(-1).trim();
-  const lastBlock = lines.findLastIndex(line => DISPLAY.test(line.trimStart()));
+  const lastBlock = lines.findLastIndex((line, index) => index < lines.length - 1 && DISPLAY.test(line.trimStart()));
+  if (lines.length > 1 && DISPLAY.test(last) && isFormula(stripMath(last))) {
+    return { instruction: removeRepeatedFormula(lines.slice(0, -1).join('\n'), last), formula: last };
+  }
   if (lastBlock > 0 && /(?:\\\]|\$\$|```)$/u.test(last)) {
     const formula = lines.splice(lastBlock).join('\n');
     return { instruction: removeRepeatedFormula(lines.join('\n'), formula), formula };
