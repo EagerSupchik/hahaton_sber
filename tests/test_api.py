@@ -27,6 +27,8 @@ class NoNetworkModel:
 
 class QuestionModel:
     def complete_json(self, system, context):
+        if system == prompts.AUDIT:
+            return {"safe": True, "reason": "ok"}
         if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
             return {"question": "Какое выражение стоит под знаком корня?"}
         raise AssertionError("Unexpected model call")
@@ -306,6 +308,8 @@ class HandlerTests(unittest.TestCase):
                     return {"quality": "partial", "misconception": "", "demonstrated_step": "",
                             "is_final": False, "reasoning_valid": False,
                             "conclusion_quote": "", "reasoning_quote": ""}
+                if system == prompts.AUDIT:
+                    return {"safe": True, "reason": "ok"}
                 if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                     self.last_context = context
                     if context.get("hint"):
@@ -384,6 +388,8 @@ class HandlerTests(unittest.TestCase):
                             "conclusion_quote": "моя производная равна", "reasoning_quote": "дифференцирую каждое слагаемое отдельно"}
                 if system == prompts.VERIFY_COMPLETION:
                     return {"confirmed": True}
+                if system == prompts.AUDIT:
+                    return {"safe": True, "reason": "ok"}
                 if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                     return {"question": "Какие слагаемые ты видишь в условии упражнения?"}
                 if system == prompts.GRADE_COURSE and context.get("format") == "short":

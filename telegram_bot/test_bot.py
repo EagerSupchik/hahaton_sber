@@ -49,6 +49,8 @@ class TestBot(unittest.TestCase):
                                "formula": f"∫ {number}x dx", "answer": "ЭТАЛОН", "criteria": "Проверка"}]}
         if system.startswith(prompts.VERIFY_COURSE):
             return {"valid": True}
+        if system == prompts.AUDIT:
+            return {"safe": True, "reason": "ok"}
         if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
             if context.get("turn_kind") == "opening":
                 return {"question": OPENING}
@@ -193,15 +195,17 @@ class TestBot(unittest.TestCase):
         def model(system, context):
             if system == prompts.ASSESS:
                 return {**self.complete_json(system, context), "demonstrated_step": "Подставил число в знаменатель"}
+            if system == prompts.AUDIT:
+                return self.complete_json(system, context)
             if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                 self.assertEqual(context["student"], attempt)
                 self.assertEqual(context["scaffold_return_goal"], original)
                 self.assertFalse(context["hint"])
-                return {"question": "Как разложить числитель на множители?"}
+                return {"question": "Какие слагаемые ты видишь в числителе?"}
             return self.complete_json(system, context)
 
         self.model.complete_json.side_effect = model
-        self.assertIn("разложить числитель", self.send(1, 4, attempt))
+        self.assertIn("слагаемые", self.send(1, 4, attempt))
         self.assertEqual(self.session(1).completed_steps, ["Подставил число в знаменатель"])
 
     def test_rejected_question_after_an_incorrect_answer_asks_for_reasoning(self):
@@ -210,6 +214,8 @@ class TestBot(unittest.TestCase):
         self.send(1, 2, "/hint")
 
         def reject(system, context):
+            if system == prompts.AUDIT:
+                return {"safe": True, "reason": "ok"}
             if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                 return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else ""}
             return {**self.complete_json(system, context), "quality": "incorrect"}

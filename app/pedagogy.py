@@ -51,6 +51,19 @@ CHAINED_ACTIONS = re.compile(
     r"\b[^?]{0,120}\s+и\s+(?:запишешь|вычислишь|упростишь|сократишь|записать|вычислить|упростить|сократить)\b"
 )
 
+PRESCRIBED_STEP = re.compile(
+    r"\b(?:нужно|можно|надо|следует|достаточно|предлагаю|сначала)\s+"
+    r"(?:разлож\w*|домнож\w*|сократ\w*|рационализ\w*|продифференцир\w*|логарифмир\w*)\b"
+)
+OUTCOME_WORD = re.compile(
+    r"\b(?:нол[ьяюеем]+|нул\w*|единиц[ауеыой]+|половин\w*|"
+    r"(?:не)?(?:положительн|отрицательн)\w*)\b"
+)
+DIFFERENTIABILITY_CLAIM = re.compile(
+    r"\b(?:производная существует|дифференцируема)\b.{0,45}\bобласт\w* определени\w*|"
+    r"\b(?:задает|определяет) област\w*.{0,35}\bпроизводная существует\b"
+)
+
 
 def _math_text(text: str) -> str:
     text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹]+", lambda match: "^" + unicodedata.normalize("NFKC", match[0]), text)
@@ -91,7 +104,7 @@ def prepare_question(text: object) -> object:
 
 
 def question_structure_rejection(text: object, task: str = "", student: str = "", *, focused_hint: bool = False) -> str | None:
-    """Replay the legacy structure filter for offline evaluation."""
+    """Check question shape and grounding before the semantic audit."""
     if not isinstance(text, str) or not 10 <= len(text) <= 350:
         return "type_or_length"
     if not text.endswith("?") or text.count("?") != 1:
@@ -121,6 +134,10 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
             return "multiple_clauses"
     if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)|неправильно", candidate):
         return "explicit_statement"
+    if (re.search(r"^(?:разве|не будет ли|не равен ли|может ли|может,|верно ли)", candidate)
+            and re.search(r"\b(?:ответ\w*|итог\w*|предел\w*)\b", candidate)
+            and (OUTCOME_WORD.search(candidate) or re.search(r"\d", candidate))):
+        return "leading_result"
     if not set(re.findall(r"\d+(?:\.\d+)?", candidate)) <= set(
         re.findall(r"\d+(?:\.\d+)?", normalized(task + " " + student))
     ):
@@ -144,6 +161,35 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
 
 def question_is_structurally_safe(text: object) -> bool:
     return question_structure_rejection(text) is None
+
+
+def reply_parts(reply: str) -> tuple[str, str]:
+    """Read the optional prose prefix and the closing question in a stored reply."""
+    if not reply.endswith("?"):
+        return reply, ""
+    explanation, separator, question = reply.rpartition(". ")
+    return (explanation + ".", question) if separator else ("", reply)
+
+
+def explanation_structure_rejection(explanation: str) -> str | None:
+    if (not 4 <= len(explanation) <= 280 or not explanation.endswith(".") or explanation.count(".") > 3
+            or any(not re.search(r"[а-яё]", sentence, re.I) for sentence in explanation[:-1].split("."))):
+        return "explanation_shape"
+    if any(unicodedata.category(char) in {"Cc", "Cf"} for char in explanation):
+        return "control_character"
+    if re.search(r"[<>`$\\|{}\[\]?!;:∫∑]", explanation):
+        return "explanation_shape"
+    # The question can quote notation from the task. Explanations use prose.
+    if re.search(r"\d|[√=+*/^→−≈≠≤≥×÷]|\b[a-zα-ω]-[a-zα-ω]\b", explanation, re.I):
+        return "explanation_notation"
+    candidate = normalized(explanation)
+    if re.search(r"(?:ответ|решение|формула|определение)\s*(?:это|—|-)", candidate):
+        return "explicit_statement"
+    if (OUTCOME_WORD.search(candidate) or PRESCRIBED_STEP.search(candidate)
+            or DIFFERENTIABILITY_CLAIM.search(candidate)
+            or any(method.search(candidate) for method in PRESCRIBED_METHODS + PRESCRIBED_STEPS)):
+        return "explanation_step"
+    return None
 
 
 GENERIC_QUESTIONS = re.compile(
