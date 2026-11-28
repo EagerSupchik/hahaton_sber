@@ -38,7 +38,7 @@ class Model:
         if system == prompts.GUIDE:
             q = ("Почему нельзя делить на ноль?" if context.get("hint")
                  else "Что происходит со знаменателем при приближении к точке?")
-            return {"question": q}
+            return {"explanation": "", "question": q}
         if system == prompts.AUDIT:
             return {"safe": True, "reason": "ok"}
         if system == prompts.VERIFY_COMPLETION:
