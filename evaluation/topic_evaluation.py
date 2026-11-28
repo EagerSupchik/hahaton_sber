@@ -193,14 +193,27 @@ def run_case(service, client, case, *, live, judge):
                 checks["assessment_separate"] = result["assessment"]["question_count"] == 3
                 while result["status"] == "assessment":
                     item = result["assessment"]["exercise"]
-                    proof = solve_generated(item["task"])
+                    proof = ("0" if case.get("assessment_wrong_first") and result["assessment"]["question_index"] == 1
+                             else solve_generated(item["task"]))
                     result = service.assessment_reply(learner, trajectory, exercise_id=item["exercise_id"],
                                                       text=proof, **args())
                     out["dialogue"].append({"event": "assessment_submit", "student": proof,
                                             "status": result["status"]})
                 out["assessment_result"] = result["assessment"]["result"]
                 checks["assessment_completed"] = result["status"] in {"assessment_result", "topic_completed"}
-                checks["assessment_verified_all"] = out["assessment_result"]["score"] == 3
+                if case.get("assessment_wrong_first"):
+                    checks["assessment_identifies_weak_topic"] = (
+                        out["assessment_result"]["score"] < 3 and bool(out["assessment_result"]["weak_topics"])
+                    )
+                else:
+                    checks["assessment_verified_all"] = out["assessment_result"]["score"] == 3
+            elif action == "review_weak":
+                weak = result["assessment"]["result"]["weak_topics"]
+                result = service.next_exercise(learner, trajectory, **args())
+                checks["review_reopens_study"] = (
+                    result["status"] == "exercise" and result["exercise"]["subtopic_id"] in weak
+                )
+                check_exercise()
     except (ProviderError, ValueError, RuntimeError) as error:
         out["error"] = type(error).__name__
     return out

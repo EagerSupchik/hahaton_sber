@@ -162,7 +162,8 @@ def run_live(args, cases):
     output.mkdir(parents=True, exist_ok=False)
     role_versions = {role: hash_text(prompt) for prompt, role in ROLE_BY_PROMPT.items()}
     app_dir = Path(inspect.getfile(TutorService)).parent
-    engine_files = ("config.py", "gigachat.py", "models.py", "pedagogy.py", "prompts.py", "service.py", "learning_plan.py")
+    engine_files = ("config.py", "gigachat.py", "models.py", "pedagogy.py", "prompts.py",
+                    "service.py", "learning_plan.py", "scaffolding.py")
     engine_versions = {
         name: hashlib.sha256((app_dir / name).read_bytes()).hexdigest()
         for name in engine_files if (app_dir / name).exists()
