@@ -8,6 +8,7 @@ from typing import Callable, Protocol
 from uuid import uuid4
 
 from app import prompts
+from app.assessment_grading import radical_result_mismatch
 from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.models import Assessment, Message, Session
@@ -193,6 +194,9 @@ class TutorService:
                 # Bind completion to student evidence. An explicit conclusion in the
                 # latest message can reach VERIFY even if ASSESS quoted an earlier step.
                 eligible = assessment.should_verify(text, student_history)
+                if eligible and radical_result_mismatch(session.task, text):
+                    eligible = False
+                    self._record("completion", "rejected", "numeric_mismatch")
                 confirmed = False
                 if eligible:
                     try:

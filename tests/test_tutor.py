@@ -320,6 +320,26 @@ class TutorTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.send("Продолжаем")
 
+    def test_exact_radical_check_vetoes_confident_but_wrong_verdict(self):
+        self.session = self.service.create(
+            task="Вычисли предел (√(16+2x)−4)/x при x→0 без правила Лопиталя. Обоснуй ответ.",
+        )
+        reasoning = "После рационализации я сократил общий множитель."
+        wrong = "Предел равен половине."
+        self.model.responses = [
+            assessment(quality="correct", reasoning_valid=True, conclusion_quote=wrong, reasoning_quote=reasoning),
+            {"question": "Как ты проверишь числитель после рационализации?"}, {"safe": True, "reason": "ok"},
+        ]
+        self.assertEqual(self.send(f"{reasoning} {wrong}")["status"], "active")
+        self.assertNotIn(prompts.VERIFY_COMPLETION, [role for role, _ in self.model.calls])
+        correct = "Предел равен четверти."
+        self.model.responses = [
+            assessment(quality="correct", reasoning_valid=True, conclusion_quote=correct, reasoning_quote=reasoning),
+            {"confirmed": True},
+        ]
+        self.assertEqual(self.send(f"{reasoning} {correct}")["status"], "completed")
+        self.assertEqual(self.model.calls[-1][0], prompts.VERIFY_COMPLETION)
+
     def test_provider_outage_rolls_back_entire_turn(self):
         self.model.responses = [assessment(quality="incorrect", misconception="Ошибка"), ProviderError("offline")]
         with self.assertRaises(ProviderError):

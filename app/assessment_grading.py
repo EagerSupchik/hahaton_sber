@@ -1,6 +1,7 @@
 """Grade a sealed submission with the existing assessment and completion prompts."""
 
 import re
+from fractions import Fraction
 
 from app import prompts
 from app.assessment_tasks import Exercise, canonical_result
@@ -13,6 +14,18 @@ FINAL_MARKER = re.compile(
     re.IGNORECASE,
 )
 EXPLICIT_RESULT = re.compile(r"^(e\s*\^\s*\(?[+−-]?\d+\)?|[+−-]?\d+(?:[.,]\d+)?(?:\s*/\s*[+−-]?\d+)?)(?=\s|$|[.!;,])", re.I)
+SPOKEN_FRACTIONS = {
+    "половине": "1/2", "половина": "1/2", "одной второй": "1/2",
+    "трети": "1/3", "треть": "1/3", "одной трети": "1/3",
+    "четверти": "1/4", "четверть": "1/4", "одной четвертой": "1/4",
+    "одной шестой": "1/6",
+}
+RADICAL_LIMIT = re.compile(
+    r"(?:(?:вычисли|найди)предел)?"
+    r"\(sqrt\((\d+)([+-])(?:(\d+)\*?)?x\)-(\d+)\)/(?:x|\((\d+)\*?x\))приx(?:→|->)0"
+    r"(?:без(?:использования)?правилалопиталя)?"
+    r"(?:\.обоснуй(?:ответ|преобразованияирезультат|предельныйпереход))?\.?"
+)
 
 
 def _numeric_conclusion(text: str) -> str | None:
@@ -21,12 +34,36 @@ def _numeric_conclusion(text: str) -> str | None:
         return None
     suffix = text[markers[-1].start(1):]
     result = EXPLICIT_RESULT.match(suffix)
-    if not result:
-        return None
-    tail = suffix[result.end():].lstrip()
+    if result:
+        value, rest = canonical_result(result.group(1)), suffix[result.end():]
+    else:
+        phrase = re.match(
+            r"(?:" + "|".join(SPOKEN_FRACTIONS) + r")(?=\s|$|[.!;,])",
+            suffix.lower().replace("ё", "е"),
+        )
+        if not phrase:
+            return None
+        value, rest = SPOKEN_FRACTIONS[phrase[0]], suffix[phrase.end():]
+    tail = rest.lstrip()
     if tail and not re.match(r"(?:[.!;,]|по\s|поскольку\b|так как\b|из\s|при\s)", tail, re.I):
         return None
-    return canonical_result(result.group(1))
+    return value
+
+
+def radical_result_mismatch(task: str, text: str) -> bool:
+    """Veto a contradictory explicit result for a recognized radical limit."""
+    compact = re.sub(r"\s+", "", task.lower().replace("√", "sqrt").replace("−", "-"))
+    form = RADICAL_LIMIT.fullmatch(compact)
+    stated = _numeric_conclusion(text)
+    if not form or stated is None:
+        return False
+    square, sign, slope, root, scale = form.groups()
+    center, denominator = int(root), int(scale or 1)
+    if center <= 0 or int(square) != center * center or denominator <= 0:
+        return False
+    # Rationalization gives slope / (scale * (sqrt(square+slope*x)+center)).
+    numerator = int(slope or 1) * (-1 if sign == "-" else 1)
+    return stated != str(Fraction(numerator, 2 * center * denominator))
 
 
 def grade_submission(client, exercise: Exercise, text: str) -> str:
