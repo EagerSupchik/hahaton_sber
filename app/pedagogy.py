@@ -91,7 +91,7 @@ def prepare_question(text: object) -> object:
 
 
 def question_structure_rejection(text: object, task: str = "", student: str = "", *, focused_hint: bool = False) -> str | None:
-    """Distinguish format and ungrounded notation. Accepted candidates still need AUDIT."""
+    """Replay the legacy structure filter for offline evaluation."""
     if not isinstance(text, str) or not 10 <= len(text) <= 350:
         return "type_or_length"
     if not text.endswith("?") or text.count("?") != 1:

@@ -186,6 +186,9 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
   const thematic = !folder.free && !reviewId;
   const choosing = changing || session.choosing_subtopic;
   const tasks = new Map((session.tasks ?? (session.task ? [{ index: 0, task: session.task_display || session.task }] : [])).map(item => [item.index, item.task]));
+  const currentTaskIndex = [...tasks.keys()].at(-1) ?? 0;
+  const latestTutorEntry = session.messages.findLast(({ role }, index) =>
+    index >= currentTaskIndex && (role === 'assistant' || role === 'guidance'));
   const offer = session.assessment_offer;
   const reviewAnswer = reviewId && <div className="ws-review-answer"><strong>Ответ в проверочной</strong><p>{plainMathText(view.chat.review_text ?? '')}</p></div>;
   return <section className="ws-chat" aria-label="Учебный чат">
@@ -195,13 +198,13 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
       <div className="ws-messages" role="log" aria-live="polite">{session.messages.map((message, index) => <Fragment key={index}>
         {tasks.has(index) && <Problem task={tasks.get(index)} />}
         {index === 0 && reviewAnswer}
-        <article className={`ws-message ${['user', 'action'].includes(message.role) ? 'is-student' : 'is-tutor'}`}>
+        {message.role !== 'guidance' && <article className={`ws-message ${['user', 'action'].includes(message.role) ? 'is-student' : 'is-tutor'}`}>
         {message.role === 'assistant' && <span className="ws-avatar"><Glyph name="logo" size={17} /></span>}
-        <div>{['notice', 'guidance', 'assistant'].includes(message.role) && <small>{message.role === 'assistant' ? 'Шаг' : 'Учебный чат'}</small>}
+        <div>{['notice', 'assistant'].includes(message.role) && <small>{message.role === 'assistant' ? 'Шаг' : 'Учебный чат'}</small>}
           <p>{plainMathText(message.content)}</p>
           {message.role === 'notice' && <button type="button" className="ws-link ws-inline" onClick={onTopics}>К темам<Glyph name="right" size={16} /></button>}
           {files[index] && <SolutionAttachment file={files[index]} />}</div>
-      </article></Fragment>)}
+      </article>}</Fragment>)}
         {tasks.has(session.messages.length) && <Problem task={tasks.get(session.messages.length)} />}
         {session.messages.length === 0 && reviewAnswer}
       </div>
@@ -210,6 +213,8 @@ export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew, onTo
         onClick={() => submit(true, 'С чего начать?')}>Начать разбор</button>}
       {session.status === 'completed' && !choosing && thematic && <div className="ws-completed"><Glyph name="check" /><strong>Задача решена</strong></div>}
       {offer && <AssessmentOffer key={`${offer.id}:${offer.status}`} offer={offer} busy={busy} onDecide={decide} onOpen={onReviewBack} />}
+      {!busy && !error && !choosing && session.status === 'active' && latestTutorEntry?.role === 'guidance' &&
+        <p className="ws-muted ws-chat-state" role="status">Не удалось подобрать новый вопрос. Твоё сообщение сохранено.</p>}
       {busy && <p className="ws-muted" role="status">Подождите…</p>}
     </div></div>
     <div className="ws-dock"><div className="ws-content-inner ws-narrow">

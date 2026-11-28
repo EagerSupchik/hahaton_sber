@@ -49,7 +49,7 @@ class TestBot(unittest.TestCase):
                                "formula": f"∫ {number}x dx", "answer": "ЭТАЛОН", "criteria": "Проверка"}]}
         if system.startswith(prompts.VERIFY_COURSE):
             return {"valid": True}
-        if system == prompts.GUIDE:
+        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
             if context.get("turn_kind") == "opening":
                 return {"question": OPENING}
             if context.get("turn_kind") == "scaffold":
@@ -57,8 +57,6 @@ class TestBot(unittest.TestCase):
                     return {"question": "Какое значение переменной нужно подставить в знаменатель?"}
                 return {"question": HINTS[min(context["scaffold_depth"], len(HINTS)) - 1]}
             return {"question": QUESTION}
-        if system == prompts.AUDIT:
-            return {"safe": True, "reason": "ok"}
         if system == prompts.ASSESS:
             return {
                 "quality": "partial", "misconception": "", "demonstrated_step": "",
@@ -174,7 +172,7 @@ class TestBot(unittest.TestCase):
         self.send(1, 1, "/new Найти производную функции f(x) = x².")
         self.assertEqual(self.send(1, 2, "Я вспомнил определение производной"), QUESTION)
         different = self.send(1, 3, "другой вопрос")
-        self.model.complete_json.side_effect = lambda system, context: {"question": "x = 4?"}
+        self.model.complete_json.side_effect = lambda system, context: {"question": ""}
         simpler = self.send(1, 4, "не знаю, помоги")
         self.assertNotEqual(different, QUESTION)
         self.assertNotEqual(simpler, different)
@@ -195,7 +193,7 @@ class TestBot(unittest.TestCase):
         def model(system, context):
             if system == prompts.ASSESS:
                 return {**self.complete_json(system, context), "demonstrated_step": "Подставил число в знаменатель"}
-            if system == prompts.GUIDE:
+            if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                 self.assertEqual(context["student"], attempt)
                 self.assertEqual(context["scaffold_return_goal"], original)
                 self.assertFalse(context["hint"])
@@ -212,10 +210,8 @@ class TestBot(unittest.TestCase):
         self.send(1, 2, "/hint")
 
         def reject(system, context):
-            if system == prompts.GUIDE:
-                return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else "x = 4?"}
-            if system == prompts.AUDIT:
-                return self.complete_json(system, context)
+            if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+                return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else ""}
             return {**self.complete_json(system, context), "quality": "incorrect"}
 
         self.model.complete_json.side_effect = reject

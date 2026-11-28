@@ -35,12 +35,10 @@ class Model:
                 "demonstrated_step": "" if not completed else "Обоснован переход к пределу",
                 "conclusion_quote": text if completed else "", "reasoning_quote": text if completed else "",
             }
-        if system == prompts.GUIDE:
+        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
             q = ("Почему нельзя делить на ноль?" if context.get("hint")
                  else "Что происходит со знаменателем при приближении к точке?")
             return {"question": q}
-        if system == prompts.AUDIT:
-            return {"safe": True, "reason": "ok"}
         if system == prompts.VERIFY_COMPLETION:
             return {"confirmed": True}
         raise AssertionError("unexpected model role")

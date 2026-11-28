@@ -14,12 +14,9 @@ from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
-from app.pedagogy import (
-    asks_for_answer, is_generic_question, prepare_question, question_focus_key,
-    question_structure_rejection,
-)
+from app.pedagogy import asks_for_answer, normalized, prepare_question
 from app.scenarios import SCENARIOS
-from app.scaffolding import asks_for_simplification
+from app.scaffolding import asks_for_simplification, asks_where_to_start
 from app.store import Conflict, Store
 
 
@@ -27,32 +24,8 @@ class ModelClient(Protocol):
     def complete_json(self, system: str, context: dict) -> dict: ...
 
 
-AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
 LOGGER = logging.getLogger(__name__)
-NEUTRAL_REPAIR = (
-    "Выбери один объект из условия или из последнего хода ученика и назови его словами. "
-    "Спроси об одном свойстве или наблюдении, которое ученик может проверить сам. "
-    "Начни сразу с вопроса. Без вступления, второго действия, нового метода или формулы. "
-    "Не повторяй вопросы из recent_questions."
-)
-STUDY_GUIDANCE = "Можно продолжить с любого понятного места. Напиши, что ты уже заметил или где возникло затруднение."
-REPAIR_INSTRUCTIONS = {
-    "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
-    "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
-    "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
-    "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
-    "markup_or_code": "Назови математический объект словами. Убери формулы и разметку.",
-    "notation_not_in_source": "Назови математический объект словами.",
-    "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
-    "multiple_clauses": "Начни сразу с одного короткого вопроса об одном объекте. Убери вступление, утверждения и второе действие.",
-    "prescribed_method": "Спроси об одном наблюдении, не называя способ или формулу, которых ученик ещё не предложил.",
-    "prescribed_step": "Убери готовое действие. Задай вопрос о детали, которую ученик может проверить сам.",
-    "forbidden_method": "Выбери вопрос, не упоминающий запрещённый метод.",
-    "format_or_policy": "Оставь один короткий вопрос простыми словами и без готового действия.",
-    "invalid_format": "Верни только JSON-объект с одним строковым полем question.",
-    "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
-    "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
-}
+STUDY_GUIDANCE = "Не удалось подобрать новый вопрос. Твоё сообщение сохранено."
 
 
 class TutorService:
@@ -95,86 +68,56 @@ class TutorService:
         if self._observe is not None:
             self._observe({"stage": stage, "outcome": outcome, "reason": reason})
 
-    def _candidate(self, context: dict) -> tuple[str | None, str, str]:
-        stage = "guide"
-        try:
-            generated = self.client.complete_json(prompts.GUIDE, context)
-            raw = generated.get("question") if set(generated) == {"question"} else None
-            question = prepare_question(raw)
-            if question != raw:
-                self._record("structure", "normalized", "format")
-            review = (context.get("study_context") or {}).get("assessment_submission", "")
-            sources = context["student"] + "\n" + review
-            rejection = question_structure_rejection(question, context["task"], sources,
-                                                     focused_hint=context["hint_level"] == "focused")
-            if rejection:
-                self._record("structure", "rejected", rejection)
-                return None, "structure", rejection
-            if is_generic_question(question):
-                self._record("pedagogy", "rejected", "generic")
-                return None, "pedagogy", "generic"
-            focus = question_focus_key(question)
-            if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
-                self._record("pedagogy", "rejected", "repeat")
-                return None, "pedagogy", "repeat"
-
-            stage = "audit"
-            audit = self.client.complete_json(prompts.AUDIT, {
-                "task": context["task"], "student_history": context["history"],
-                "student": context["student"], "candidate_question": question,
-                "last_question": context["last_question"], "hint": context["hint"],
-                "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
-                "scaffold_depth": context.get("scaffold_depth"), "hint_level": context["hint_level"],
-                "after_guidance": context.get("after_guidance", False),
-                "recent_questions": context["recent_questions"],
-                "assessment_submission": review,
-            })
-            if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
-                if audit["safe"] is True and audit["reason"] == "ok":
-                    self._record("audit", "accepted", "ok")
-                    return question, "audit", "ok"
-                if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
-                    self._record("audit", "rejected", audit["reason"])
-                    return None, "audit", audit["reason"]
-        except ProviderFormatError:
-            pass
-        self._record(stage, "invalid", "invalid_format")
-        return None, stage, "invalid_format"
-
     def _question(self, context: dict) -> str | None:
         depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
         level = "focused" if depth >= 3 else "narrow" if depth else "observe"
         context = {**context, "hint_level": level}
+        previous = {normalized(text).rstrip("?.! ") for text in context["recent_questions"]}
         attempts = []
-        candidate_context = context
-        for attempt in range(3):
+        recover = context.get("after_guidance") and context.get("turn_kind") in {"scaffold", "opening"}
+        for attempt in range(2):
+            system = prompts.RECOVER_GUIDE if recover or attempt else prompts.GUIDE
+            candidate_context = context
+            if system == prompts.RECOVER_GUIDE:
+                candidate_context = {**context, "last_question": "", "scaffold_origin": ""}
+            if attempts:
+                candidate_context = {**candidate_context, "repair_reason": attempts[-1]}
             try:
-                question, stage, reason = self._candidate(candidate_context)
+                question = prepare_question(self.client.complete_json(system, candidate_context).get("question"))
+            except ProviderFormatError:
+                question = None
             except ProviderError:
                 LOGGER.warning("tutor_question provider_error attempt=%d previous=%s", attempt + 1, attempts)
                 raise
-            if question is not None:
+            if not isinstance(question, str) or not question.strip():
+                reason = "invalid_format"
+                self._record("guide", "invalid", reason)
+            elif normalized(question).rstrip("?.! ") in previous:
+                reason = "repeat"
+                self._record("guide", "rejected", reason)
+            else:
                 self._record("reply", "generated")
                 if attempts:
                     LOGGER.info("tutor_question recovered attempt=%d previous=%s", attempt + 1, attempts)
                 return question
-            attempts.append(f"{stage}:{reason}")
-            if attempt == 2:
-                break
-            self._record("repair", "attempted", reason)
-            instruction = REPAIR_INSTRUCTIONS.get(reason, NEUTRAL_REPAIR) if attempt == 0 else NEUTRAL_REPAIR
-            candidate_context = {**context, "repair_reason": reason, "repair_instruction": instruction}
-            if attempt == 1 and context["hint_level"] == "focused":
-                candidate_context["hint_level"] = "narrow"
+            attempts.append(reason)
+            if attempt == 0:
+                self._record("repair", "attempted", reason)
         self._record("reply", "unavailable", reason)
         reference = uuid4().hex[:10]
         LOGGER.warning("tutor_question rejected ref=%s level=%s attempts=%s", reference, level, attempts)
         return None
 
     @staticmethod
+    def _guidance_pending(session: Session) -> bool:
+        return next((message.role for message in reversed(session.messages)
+                     if message.role in {"assistant", "guidance"}), None) == "guidance"
+
+    @staticmethod
     def _append_question(session: Session, question: str | None) -> None:
         if question is None:
-            session.messages.append(Message("guidance", STUDY_GUIDANCE))
+            if not TutorService._guidance_pending(session):
+                session.messages.append(Message("guidance", STUDY_GUIDANCE))
         elif question:
             session.messages.append(Message("assistant", question))
             session.last_question = question
@@ -190,7 +133,7 @@ class TutorService:
                    "learning_plan": session.learning_plan,
                    "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
                    "difficulty": session.difficulty, "hint": hint}
-        if session.messages and session.messages[-1].role == "guidance":
+        if TutorService._guidance_pending(session):
             context["after_guidance"] = True
         if study_context:
             context["study_context"] = study_context
@@ -252,7 +195,7 @@ class TutorService:
                 context.update(turn_kind="direct_answer_request", student="", hint=bool(hint or session.scaffold_depth),
                                scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
                 question = self._question(context)
-            elif not session.last_question and text == "С чего начать?" and hint:
+            elif not session.last_question and asks_where_to_start(text):
                 context.update(turn_kind="opening", student="", hint=False)
                 question = self._question(context)
             elif simplify:

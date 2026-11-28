@@ -27,10 +27,8 @@ class NoNetworkModel:
 
 class QuestionModel:
     def complete_json(self, system, context):
-        if system == prompts.GUIDE:
+        if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
             return {"question": "Какое выражение стоит под знаком корня?"}
-        if system == prompts.AUDIT:
-            return {"safe": True, "reason": "ok"}
         raise AssertionError("Unexpected model call")
 
 
@@ -174,12 +172,12 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(current["version"], 1)
         self.assertEqual(self.request("GET", f"/api/sessions/{session['id']}")[1], current)
 
-    def test_failed_question_validation_returns_a_saved_turn(self):
+    def test_empty_question_returns_a_saved_turn(self):
         class RejectedQuestionModel:
             def complete_json(self, system, context):
-                if system != prompts.GUIDE:
-                    raise AssertionError("A prescribed method must be rejected before audit")
-                return {"question": "Как избавиться от корня в числителе?"}
+                if system not in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
+                    raise AssertionError("Unexpected model call")
+                return {"question": ""}
 
         self.service.client = RejectedQuestionModel()
         session = self.service.create(scenario_id="limit-radical")
@@ -308,15 +306,13 @@ class HandlerTests(unittest.TestCase):
                     return {"quality": "partial", "misconception": "", "demonstrated_step": "",
                             "is_final": False, "reasoning_valid": False,
                             "conclusion_quote": "", "reasoning_quote": ""}
-                if system == prompts.GUIDE:
+                if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                     self.last_context = context
                     if context.get("hint"):
                         return {"question": "Какое слагаемое в выражении содержит переменную?"}
                     if context.get("turn_kind") == "direct_answer_request":
                         return {"question": "Какие слагаемые ты видишь в функции?"}
                     return {"question": "Какое правило применимо к каждому слагаемому?"}
-                if system == prompts.AUDIT:
-                    return {"safe": True, "reason": "ok"}
                 return super().complete_json(system, context)
 
         model = Model()
@@ -388,10 +384,8 @@ class HandlerTests(unittest.TestCase):
                             "conclusion_quote": "моя производная равна", "reasoning_quote": "дифференцирую каждое слагаемое отдельно"}
                 if system == prompts.VERIFY_COMPLETION:
                     return {"confirmed": True}
-                if system == prompts.GUIDE:
+                if system in {prompts.GUIDE, prompts.RECOVER_GUIDE}:
                     return {"question": "Какие слагаемые ты видишь в условии упражнения?"}
-                if system == prompts.AUDIT:
-                    return {"safe": True, "reason": "ok"}
                 if system == prompts.GRADE_COURSE and context.get("format") == "short":
                     return {"status": "verified" if context["student"] == context["answer"] else "incorrect"}
                 return super().complete_json(system, context)

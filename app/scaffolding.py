@@ -19,8 +19,18 @@ ATTEMPT = re.compile(
     r"\b(?:правильно ли|сократил\w*|домножил\w*)\b|"
     r"[.!?,]\s*(?:но\s+)?(?:я\s+)?(?:думаю|полагаю|подставил\w*|применил\w*|вычислил\w*|получил\w*)\b"
 )
+START_REQUEST = re.compile(
+    r"^(?:(?:я\s+)?(?:конкретно\s+)?спрашиваю[,:]?\s+)?"
+    r"(?:с чего\s+(?:(?:мне|можно|лучше|нужно)\s+){0,2}начать|"
+    r"как\s+(?:мне\s+)?начать(?:\s+решать)?|что\s+(?:мне\s+)?делать\s+дальше)"
+    r"(?:\s+(?:решение|эту задачу))?[?!.…]*$"
+)
+
+
+def asks_where_to_start(text: str) -> bool:
+    return bool(START_REQUEST.fullmatch(normalized(text)))
 
 
 def asks_for_simplification(text: str) -> bool:
     value = normalized(text)
-    return bool(HELP_REQUEST.search(value) and not ATTEMPT.search(value))
+    return bool(START_REQUEST.fullmatch(value) or (HELP_REQUEST.search(value) and not ATTEMPT.search(value)))

@@ -11,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from uuid import uuid4
 
 from app.config import DEFAULT_BASE_URL, Settings
-from app.prompts import RESPONSE_FIELDS
+from app.prompts import GUIDE, RECOVER_GUIDE, RESPONSE_FIELDS
 
 
 class ProviderError(Exception):
@@ -124,7 +124,12 @@ class GigaChatClient:
             content = choice["message"]["content"].strip()
             if content.startswith("```json") and content.endswith("```"):
                 content = content[7:-3].strip()
-            data = json.loads(content)
+            try:
+                data = json.loads(content)
+            except json.JSONDecodeError:
+                if system in {GUIDE, RECOVER_GUIDE} and content.endswith("?") and not content.startswith(("{", "[", "```")):
+                    return {"question": content}
+                raise
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")
             return data

@@ -12,8 +12,9 @@ from app.gigachat import GigaChatClient, ProviderError, ProviderFormatError
 
 ROLE_BY_PROMPT = {
     getattr(prompts, name): name
-    for name in ("ASSESS", "GUIDE", "AUDIT", "VERIFY_COMPLETION")
+    for name in ("ASSESS", "GUIDE", "VERIFY_COMPLETION")
 }
+ROLE_BY_PROMPT[prompts.RECOVER_GUIDE] = "GUIDE"
 
 
 class EvaluationClient(GigaChatClient):
