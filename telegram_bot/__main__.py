@@ -7,13 +7,14 @@ import re
 import time
 from http.client import HTTPException
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import quote
+from urllib.request import Request, build_opener, urlopen
 
 from app.config import Settings
-from app.gigachat import GigaChatClient
+from app.gigachat import GigaChatClient, NoRedirect
+from app.service import TutorService
 from app.store import Store
-from telegram_bot.bot import TutorBot
-from telegram_bot.dialogue import TelegramTutorService
+from telegram_bot.bot import HELP, TutorBot
 from telegram_bot.formatting import telegram_markdown
 
 
@@ -30,6 +31,21 @@ class TelegramError(Exception):
 class TelegramClient:
     def __init__(self, token: str):
         self._url = f"https://api.telegram.org/bot{token}/"
+        self._file_url = f"https://api.telegram.org/file/bot{token}/"
+
+    def document_bytes(self, file_id: str, limit: int) -> bytes:
+        try:
+            file = self._call("getFile", {"file_id": file_id}, timeout=15)
+            path = file.get("file_path") if isinstance(file, dict) else None
+            if not isinstance(path, str) or any(part in {"", ".", ".."} for part in path.split("/")):
+                raise ValueError("Не удалось получить документ. Пришли его ещё раз.")
+            with build_opener(NoRedirect()).open(self._file_url + quote(path, safe="/"), timeout=15) as response:
+                raw = response.read(limit + 1)
+        except (TelegramError, OSError, HTTPException):
+            raise ValueError("Telegram не отдал документ. Попробуй отправить его ещё раз.") from None
+        if len(raw) > limit:
+            raise ValueError("Документ должен быть не больше 2 МБ.")
+        return raw
 
     def _call(self, method: str, data: dict, timeout: int):
         request = Request(
@@ -79,9 +95,12 @@ class TelegramClient:
             except TelegramError as error:
                 if error.status not in {400, 404}:
                     raise
-        self._call("sendMessage", {
+        data = {
             "chat_id": chat_id, "text": compact, "parse_mode": "MarkdownV2",
-        }, timeout=15)
+        }
+        if text == HELP:
+            data["reply_markup"] = {"keyboard": [[{"text": "Новая тема"}, {"text": "Мои темы"}]], "resize_keyboard": True}
+        self._call("sendMessage", data, timeout=15)
 
 
 def poll(bot: TutorBot, telegram: TelegramClient) -> None:
@@ -121,10 +140,11 @@ def main() -> None:
         raise SystemExit("Укажи токен BotFather в TELEGRAM_BOT_TOKEN в файле .env.")
 
     db_path = os.environ.get("TELEGRAM_BOT_DB") or "data/telegram-tutor.sqlite3"
-    bot = TutorBot(TelegramTutorService(Store(db_path), GigaChatClient(settings)))
+    telegram = TelegramClient(token)
+    bot = TutorBot(TutorService(Store(db_path), GigaChatClient(settings)), telegram.document_bytes)
     try:
         LOGGER.info("Бот запущен. Для остановки нажми Ctrl+C.")
-        poll(bot, TelegramClient(token))
+        poll(bot, telegram)
     except KeyboardInterrupt:
         return
     except TelegramError as error:

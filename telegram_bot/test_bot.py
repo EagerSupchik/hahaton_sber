@@ -16,11 +16,13 @@ from app.service import TutorService
 from app.store import Store
 from telegram_bot.__main__ import TelegramClient, TelegramError, poll
 from telegram_bot.bot import TutorBot
-from telegram_bot.dialogue import TelegramTutorService
-from telegram_bot.generation import find_exercise, generate_exercise
+from telegram_bot.generation import find_exercise
 
 
 QUESTION = "Какое свойство обосновывает переход между этими выражениями?"
+OPENING = "Какое выражение нужно исследовать в этой задаче?"
+HINTS = ("Какое выражение находится под знаком корня?", "Какое обозначение переменной ты видишь под корнем?",
+         "Где в условии указано, к какому значению стремится переменная?")
 
 
 def make_update(chat_id, message_id, text, chat_type="private"):
@@ -41,7 +43,19 @@ class TestBot(unittest.TestCase):
 
     @staticmethod
     def complete_json(system, context):
+        if system.startswith(prompts.GENERATE_COURSE):
+            number = len(context["excluded"]) + 2
+            return {"items": [{"title": "Новое упражнение", "instruction": "Найди первообразную и проверь её.",
+                               "formula": f"∫ {number}x dx", "answer": "ЭТАЛОН", "criteria": "Проверка"}]}
+        if system.startswith(prompts.VERIFY_COURSE):
+            return {"valid": True}
         if system == prompts.GUIDE:
+            if context.get("turn_kind") == "opening":
+                return {"question": OPENING}
+            if context.get("turn_kind") == "scaffold":
+                if "x - 3" in context["task"] and context["scaffold_depth"] == 1:
+                    return {"question": "Какое значение переменной нужно подставить в знаменатель?"}
+                return {"question": HINTS[min(context["scaffold_depth"], len(HINTS)) - 1]}
             return {"question": QUESTION}
         if system == prompts.AUDIT:
             return {"safe": True, "reason": "ok"}
@@ -89,22 +103,24 @@ class TestBot(unittest.TestCase):
         self.assertNotEqual(hint, QUESTION)
         self.assertEqual(self.session(1).turn_count, 2)
         self.assertEqual(self.session(1).last_question, hint)
-        self.assertTrue(self.model.complete_json.call_args_list[0].args[1]["hint"])
+        self.assertEqual(self.model.complete_json.call_args_list[0].args[1]["turn_kind"], "scaffold")
 
     def test_backend_upgrade_resumes_a_chat_saved_by_the_old_bot(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
+        self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/task 2")
         before = self.session(1)
         with closing(connect(self.store.path)) as db, db:
             payload, = db.execute("SELECT payload FROM sessions WHERE id=?", (before.id,)).fetchone()
             legacy = json.loads(payload)
             del legacy["learning_plan"], legacy["hint_count"]
+            legacy["messages"] = [{"role": "assistant", "content": OPENING}]
+            legacy["last_question"] = OPENING
             db.execute("UPDATE sessions SET payload=? WHERE id=?", (json.dumps(legacy), before.id))
 
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
-        self.assertEqual(self.send(1, 2, "/current"), before.last_question)
-        self.assertIn("знаменателя", self.send(1, 3, "не знаю"))
-        self.assertIn("в знаменателе", self.send(1, 4, "3"))
+        self.bot = TutorBot(TutorService(self.store, self.model))
+        self.assertEqual(self.send(1, 2, "/current"), OPENING)
+        self.assertIn("в знаменатель", self.send(1, 3, "не знаю"))
+        self.assertEqual(self.send(1, 4, "3"), QUESTION)
         after = self.session(1)
         self.assertEqual(after.id, before.id)
         self.assertEqual(after.turn_count, 2)
@@ -113,12 +129,13 @@ class TestBot(unittest.TestCase):
     def test_provider_failure_preserves_turn_and_user_can_retry(self):
         self.send(1, 1, "/task 1")
         self.model.complete_json.side_effect = ProviderError("private detail")
-        result = self.send(1, 2, "/hint")
+        attempt = "Подставлю значение переменной в числитель."
+        result = self.send(1, 2, attempt)
         self.assertIn("недоступен", result)
         self.assertNotIn("private detail", result)
         self.assertEqual(self.session(1).turn_count, 0)
         self.model.complete_json.side_effect = self.complete_json
-        self.assertEqual(self.send(1, 3, "/hint"), QUESTION)
+        self.assertEqual(self.send(1, 3, attempt), QUESTION)
         self.assertEqual(self.session(1).turn_count, 1)
 
     def test_unacknowledged_tutor_turn_is_replayed_from_receipt(self):
@@ -131,28 +148,29 @@ class TestBot(unittest.TestCase):
         self.assertEqual(self.session(1).turn_count, 1)
         self.model.complete_json.assert_not_called()
 
-    def test_tutor_varies_help_and_switches_approach_for_a_stuck_student(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
+    def test_tutor_varies_help_for_a_stuck_student(self):
+        self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/task 1")
         first = self.send(1, 2, "/hint")
         easier = self.send(1, 3, "никакую, намекни")
-        alternate = self.send(1, 4, "а ещё как можно это решить, намекни")
-        self.assertIn("числителе", first)
-        self.assertIn("под корнем", easier)
-        self.assertIn("отношение приращений", alternate)
-        self.assertEqual(len({first, easier, alternate}), 3)
-        self.assertEqual(self.send(1, 5, "/current"), alternate)
+        next_hint = self.send(1, 4, "/hint")
+        self.assertEqual(first, OPENING)
+        self.assertIn("под знаком корня", easier)
+        self.assertIn("под корнем", next_hint)
+        self.assertEqual(len({first, easier, next_hint}), 3)
+        self.assertEqual(self.send(1, 5, "/current"), next_hint)
         self.assertIn("Я здесь", self.send(1, 6, "эй"))
         session = self.session(1)
         self.assertEqual(session.turn_count, 3)
         self.assertEqual(session.completed_steps, [])
         self.send(1, 7, "/task 2")
-        self.assertIn("знаменателя", self.send(1, 8, "не знаю, помоги"))
-        self.assertIn("разность значений", self.send(1, 9, "другим способом"))
-        self.model.complete_json.assert_not_called()
+        self.assertEqual(self.send(1, 8, "/hint"), OPENING)
+        self.assertIn("в знаменатель", self.send(1, 9, "не знаю, помоги"))
+        self.assertTrue(any(call.args[1].get("turn_kind") == "scaffold"
+                            for call in self.model.complete_json.call_args_list))
 
     def test_tutor_replaces_repeated_or_rejected_questions_for_custom_tasks(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
+        self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/new Найти производную функции f(x) = x².")
         self.assertEqual(self.send(1, 2, "Я вспомнил определение производной"), QUESTION)
         different = self.send(1, 3, "другой вопрос")
@@ -161,71 +179,66 @@ class TestBot(unittest.TestCase):
         self.assertNotEqual(different, QUESTION)
         self.assertNotEqual(simpler, different)
         self.assertNotIn("x = 4", simpler)
-        self.assertEqual(self.session(1).messages[-1].content, simpler)
+        self.assertIn("недоступен", simpler)
+        self.assertEqual(self.session(1).messages[-1].content, different)
 
     def test_student_answer_continues_the_current_method(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
+        self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/task 2")
-        self.send(1, 2, "никакую, намекни")
-        self.assertIn("в знаменателе", self.send(1, 3, "3"))
-        self.assertIn("Квадраты", self.send(1, 4, "При подстановке тройки получается ноль, дальше не знаю."))
+        original = self.send(1, 2, "/hint")
+        self.assertIn("в знаменатель", self.send(1, 3, "никакую, намекни"))
+        attempt = "При подстановке тройки получается ноль, дальше не знаю."
 
-        self.send(2, 1, "/task 2")
-        self.send(2, 2, "другим способом")
-        self.assertIn("производную найденной функции", self.send(2, 3, "Это функция f(x) = x²."))
-        self.assertIn("производную этой функции", self.send(2, 4, "В точке x = 3."))
+        def model(system, context):
+            if system == prompts.ASSESS:
+                return {**self.complete_json(system, context), "demonstrated_step": "Подставил число в знаменатель"}
+            if system == prompts.GUIDE:
+                self.assertEqual(context["student"], attempt)
+                self.assertEqual(context["scaffold_return_goal"], original)
+                self.assertFalse(context["hint"])
+                return {"question": "Как разложить числитель на множители?"}
+            return self.complete_json(system, context)
 
-        self.send(3, 1, "/task 1")
-        self.send(3, 2, "не знаю, помоги")
-        self.assertIn("в числителе", self.send(3, 3, "Под корнем единица."))
-        self.assertIn("того же значения", self.send(3, 4, "В числителе ноль."))
-
-        calls = self.model.complete_json.call_args_list
-        self.assertEqual([call.args[0] for call in calls], [prompts.ASSESS] * 6)
-        self.assertIn("дальше не знаю", calls[1].args[1]["student"])
-        self.assertFalse(calls[1].args[1]["hint"])
-        self.assertEqual(calls[2].args[1]["student"], "Это функция f(x) = x².")
-        self.assertFalse(calls[2].args[1]["hint"])
+        self.model.complete_json.side_effect = model
+        self.assertIn("разложить числитель", self.send(1, 4, attempt))
+        self.assertEqual(self.session(1).completed_steps, ["Подставил число в знаменатель"])
 
     def test_rejected_question_after_an_incorrect_answer_asks_for_reasoning(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
+        self.bot = TutorBot(TutorService(self.store, self.model))
         self.send(1, 1, "/task 2")
-        self.send(1, 2, "другим способом")
+        self.send(1, 2, "/hint")
 
         def reject(system, context):
             if system == prompts.GUIDE:
-                return {"question": "x = 4?"}
+                return {"question": "Где в условии записан знаменатель?" if context.get("repair_reason") else "x = 4?"}
+            if system == prompts.AUDIT:
+                return self.complete_json(system, context)
             return {**self.complete_json(system, context), "quality": "incorrect"}
 
         self.model.complete_json.side_effect = reject
         question = self.send(1, 3, "Это синус.")
-        self.assertIn("Как ты получил свой ответ", question)
+        self.assertIn("знаменатель", question)
         self.assertNotIn("производную", question)
 
-    def test_generate_starts_a_new_exercise_with_topic_specific_hints(self):
-        self.bot = TutorBot(TelegramTutorService(self.store, self.model))
-        for chat, (topic, guide, hint) in enumerate((
-            ("пределы", "limit-", "если"),
-            ("производные", "derivative-polynomial", "дифференцирования"),
-            ("интеграл", "integral-polynomial", "первообразной"),
-        ), start=1):
-            with self.subTest(topic=topic):
-                reply = self.send(chat, 1, f"/generate {topic}")
-                session = self.session(chat)
-                exercise = find_exercise(session.task)
-                self.assertTrue(exercise.guide.startswith(guide))
-                self.assertTrue(reply.startswith(session.task + "\n\n"))
-                self.assertIn(hint, self.send(chat, 2, "/hint"))
-                self.send(chat, 3, f"/generate {topic}")
-                self.assertNotEqual(self.session(chat).task, session.task)
-        self.model.complete_json.assert_not_called()
+    def test_generate_calls_gigachat_for_the_selected_topic(self):
+        reply = self.send(1, 1, "/generate интеграл")
+        session = self.session(1)
+        self.assertIn(session.task, reply)
+        self.assertNotIn("ЭТАЛОН", reply)
+        generation, verification = self.model.complete_json.call_args_list
+        self.assertIn("помещай только в formula", generation.args[0])
+        self.assertEqual(generation.args[1]["study_context"]["topic"], "Интегралы")
+        self.assertTrue(verification.args[0].startswith(prompts.VERIFY_COURSE))
+        self.send(1, 2, "/generate интегралы")
+        self.assertNotEqual(self.session(1).task, session.task)
 
     def test_generate_handles_missing_and_unknown_topics_and_replayed_updates(self):
         update = make_update(1, 1, "/generate")
         first = self.bot.response(update)
         session = self.session(1)
-        self.assertIsNotNone(find_exercise(session.task))
+        self.assertIn("∫", session.task)
         self.assertEqual(self.bot.response(update), first)
+        self.assertEqual(self.model.complete_json.call_count, 2)
         with closing(connect(self.store.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 1)
         self.assertIn("пределы, производные, интегралы", self.send(1, 2, "/generate неизвестная тема"))
@@ -264,12 +277,36 @@ class TestTelegramTransport(unittest.TestCase):
 
     def test_generated_exercise_uses_the_same_markdown_transport(self):
         client = TelegramClient("123:fake")
-        exercise = generate_exercise("интегралы")
+        exercise = find_exercise("Найди неопределённый интеграл и обоснуй свой ход.\n∫ (2x² − 2x + 2) dx")
         with patch.object(client, "_call") as call:
             client.send(12, exercise.statement + "\n\nКак начнёшь?")
         method, data = call.call_args.args
         self.assertEqual(method, "sendRichMessage")
         self.assertIn(f"$${exercise.latex}$$", data["rich_message"]["markdown"])
+
+    def test_matrix_with_escaped_tex_in_wording_uses_readable_rows(self):
+        wording = r"Найдите обратную матрицу для A = \(begin{pmatrix} 2 \& 3 \\-1 \& 4 \) end{pmatrix}"
+        client = TelegramClient("123:fake")
+        for heading, instruction, formula in (
+            ("Разбор на примере", wording, "A"),
+            ("Практическая работа 1/3", "Найди обратную матрицу.", r"A=\begin{pmatrix}2&3\\-1&4\end{pmatrix}"),
+            ("Разбор на примере", wording, r"A=\begin{pmatrix}2&3\\-1&4\end{pmatrix}"),
+        ):
+            with self.subTest(heading=heading, instruction=instruction), patch.object(client, "_call") as call:
+                client.send(12, f"{heading}\n\n{instruction}\n{formula}\n\nКак начнёшь?")
+                method, payload = call.call_args.args
+                self.assertEqual(method, "sendMessage")
+                self.assertIn("⎛ 2   3 ⎞\n⎝ −1   4 ⎠", payload["text"])
+                self.assertEqual(payload["text"].count("⎛"), 1)
+                self.assertNotIn("pmatrix", payload["text"])
+
+    def test_matrix_in_new_plain_text_format_uses_readable_rows(self):
+        client = TelegramClient("123:fake")
+        with patch.object(client, "_call") as call:
+            client.send(12, "Разбор на примере\n\nНайди обратную матрицу.\nA = [[2, 3], [-1, 4]]\n\nКак начнёшь?")
+        method, payload = call.call_args.args
+        self.assertEqual(method, "sendMessage")
+        self.assertIn("⎡ 2   3 ⎤\n⎣ −1   4 ⎦", payload["text"])
 
     def test_poll_confirms_update_after_retrying_delivery(self):
         update = make_update(12, 34, "/start")

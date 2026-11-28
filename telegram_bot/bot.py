@@ -9,11 +9,14 @@ from app.scenarios import SCENARIOS
 from app.service import TutorService
 from app.store import Conflict, NotFound
 from telegram_bot.dialogue import support_request
-from telegram_bot.generation import generate_exercise
+from telegram_bot.topic_store import TopicState
+from telegram_bot.topics import EXAMPLE_HEADING, Topics, hint_text, lesson_question
 
 
 HELP = (
     "Я Шаг, тьютор по высшей математике. Буду помогать вопросами по ходу решения.\n\n"
+    "/newtopic — новая тема с материалами\n"
+    "/topics — открыть сохранённую тему\n"
     "/tasks — выбрать готовую задачу\n"
     "/generate — сгенерировать новую задачу\n"
     "/new — начать свою задачу\n"
@@ -36,8 +39,9 @@ class ChatState:
 
 
 class TutorBot:
-    def __init__(self, tutor: TutorService):
+    def __init__(self, tutor: TutorService, download_material=None):
         self.tutor = tutor
+        self.topics = Topics(tutor, download_material)
         self.db_path = tutor.store.path
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("""
@@ -64,18 +68,30 @@ class TutorBot:
                 SELECT session_id, version, awaiting_task, last_message_id, last_reply
                 FROM telegram_chats WHERE chat_id = ?
             """, (chat_id,)).fetchone()
+            topic = self.topics.repo.read_state(db, chat_id)
 
         state = ChatState(*row) if row else ChatState()
         if state.last_message_id == message_id and state.last_reply is not None:
             return chat_id, state.last_reply
 
         text = message.get("text", "").strip()
+        request_id = f"telegram-{chat_id}-{message_id}"
         try:
-            state, reply = self._respond(state, text, f"telegram-{chat_id}-{message_id}")
+            in_topic = self.topics.respond(chat_id, topic, message, text, request_id)
+            if in_topic is not None:
+                topic, reply = in_topic
+            else:
+                state, reply = self._respond(state, text, request_id)
+                command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text.startswith("/") else ""
+                if command in {"/tasks", "/task", "/generate", "/new"}:
+                    topic = TopicState()
         except ProviderError:
-            reply = "Тьютор сейчас недоступен. Попробуй отправить сообщение или команду ещё раз."
+            reply = "GigaChat сейчас недоступен. Попробуй отправить сообщение или команду ещё раз."
         except NotFound:
-            state, reply = ChatState(), "Это занятие недоступно. " + NO_SESSION
+            if topic.folder_id:
+                topic, reply = TopicState(), "Это занятие недоступно. Открой тему через /topics."
+            else:
+                state, reply = ChatState(), "Это занятие недоступно. " + NO_SESSION
         except ValueError as error:
             reply = str(error)
 
@@ -89,6 +105,7 @@ class TutorBot:
                     awaiting_task = excluded.awaiting_task, last_message_id = excluded.last_message_id,
                     last_reply = excluded.last_reply
             """, (chat_id, state.session_id, state.version, state.awaiting_task, message_id, reply))
+            self.topics.repo.save_state(db, chat_id, topic)
 
         return chat_id, reply
 
@@ -109,8 +126,9 @@ class TutorBot:
                     previous = self.tutor.store.get(state.session_id).task if state.session_id else ""
                 except NotFound:
                     previous = ""
-                exercise = generate_exercise(topic=argument, previous=previous)
-                return self._begin(task=exercise.statement, show_task=True)
+                exercise = self.topics.generate(argument, previous)
+                updated, reply = self._begin(task=exercise.task, show_task=True)
+                return updated, f"{EXAMPLE_HEADING}\n\n{reply}"
             if command == "/new":
                 if argument:
                     return self._begin(task=argument)
@@ -138,6 +156,8 @@ class TutorBot:
     def _hint(self, state: ChatState, text: str, request_id: str) -> tuple[ChatState, str]:
         if state.awaiting_task:
             return state, "Сначала пришли условие новой задачи или вернись к предыдущей через /current."
+        if state.session_id and text == HINT_TEXT:
+            text = hint_text(self.tutor.store.get(state.session_id), state.version, HINT_TEXT)
         return self._turn(state, text, request_id, hint=True)
 
     def _choose_task(self, state: ChatState, choice: str) -> tuple[ChatState, str]:
@@ -178,7 +198,6 @@ class TutorBot:
 
     @staticmethod
     def _question(session: dict) -> str:
-        question = session["messages"][-1]["content"]
         if session["status"] == "completed":
-            return f"Занятие завершено.\n\n{question}\n\nСледующая задача: /tasks, /generate или /new."
-        return question
+            return "Занятие завершено.\n\nСледующая задача: /tasks, /generate или /new."
+        return lesson_question(session)

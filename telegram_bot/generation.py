@@ -1,10 +1,7 @@
-"""Build practice problems from parameterized mathematical expressions."""
+"""Recognize exercises from older Telegram sessions for rendering and hints."""
 
 from dataclasses import dataclass
 from itertools import product
-from random import choice
-
-from app.pedagogy import normalized
 
 
 @dataclass(frozen=True)
@@ -61,8 +58,6 @@ _BY_TOPIC = {
     "производные": tuple(_derivative(*coefficients) for coefficients in product(range(2, 7), repeat=3)),
     "интегралы": tuple(_integral(*coefficients) for coefficients in product(range(2, 7), repeat=3)),
 }
-TOPICS = tuple(_BY_TOPIC)
-_ALIASES = {"предел": "пределы", "производная": "производные", "интеграл": "интегралы"}
 _BY_STATEMENT = {
     exercise.statement: exercise for exercises in _BY_TOPIC.values() for exercise in exercises
 }
@@ -70,11 +65,3 @@ _BY_STATEMENT = {
 
 def find_exercise(statement: str) -> Exercise | None:
     return _BY_STATEMENT.get(statement)
-
-
-def generate_exercise(topic: str = "", previous: str = "") -> Exercise:
-    key = normalized(topic) or choice(TOPICS)
-    exercises = _BY_TOPIC.get(_ALIASES.get(key, key))
-    if exercises is None:
-        raise ValueError("Доступны " + ", ".join(TOPICS) + ". Например, отправь /generate пределы.")
-    return choice([exercise for exercise in exercises if exercise.statement != previous])
