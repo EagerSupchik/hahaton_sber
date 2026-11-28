@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from app.assessment_grading import grade_submission
 from app.assessment_tasks import Exercise, generate_exercises
-from app.generated_content import generate_course_exercises, validate_selection
+from app.generated_content import ASSESSMENT_FORMATS, generate_course_exercises, validate_selection
 from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery, task_key
 from app.models import Session, now
 from app.pedagogy import asks_for_answer, normalized
@@ -185,6 +185,9 @@ class AssessmentService:
                 ]
         if state.get("generated"):
             response["topic"] = items[0]["topic"]
+            response["format"] = state.get("format", "explained")
+            if state.get("subtopic"):
+                response["subtopic"] = state["subtopic"]
         if returning:
             response["review_exercise"] = Exercise(**items[state["review_index"]]).public()
         return response
@@ -221,11 +224,17 @@ class AssessmentService:
             self._save_receipt(db, learner, request_id, fingerprint, response)
             return response
 
-    def start_generated(self, learner: str, *, topic: str, difficulty: int, request_id: str, study_context=None) -> dict:
+    def start_generated(self, learner: str, *, topic: str, difficulty: int, request_id: str, study_context=None,
+                        format="explained") -> dict:
         self._learner(learner)
         self._request_id(request_id)
         validate_selection(topic, difficulty)
-        fingerprint = _fingerprint(["start_generated", topic, difficulty if study_context is None else None])
+        if not isinstance(format, str) or format not in ASSESSMENT_FORMATS:
+            raise ValueError("Выберите формат проверочной")
+        arguments = ["start_generated", topic, difficulty if study_context is None else None]
+        if format != "explained":
+            arguments.append(format)
+        fingerprint = _fingerprint(arguments)
         with self._locks[hash(learner) % len(self._locks)]:
             with closing(self._connect()) as db:
                 previous = self._receipt(db, learner, request_id, fingerprint)
@@ -237,10 +246,12 @@ class AssessmentService:
             active = next((state for state in states if state["status"] == "active"), None)
             if active is None:
                 excluded = [item["task"].splitlines()[-1] for state in states[:2] for item in state["exercises"]]
+                excluded.extend(task.splitlines()[-1] for task in (study_context or {}).get("recent_tasks", []) if task)
                 exercises = generate_course_exercises(self.client, topic, difficulty, self.question_count, excluded,
-                                                      study_context=study_context)
+                                                      study_context=study_context, format=format)
                 candidate = {"id": str(uuid4()), "status": "active", "version": 0, "generated": True,
-                             "exercises": [asdict(item) for item in exercises], "submissions": [], "grades": [], "review_index": None}
+                             "exercises": [asdict(item) for item in exercises], "submissions": [], "grades": [],
+                             "review_index": None, "format": format, "subtopic": (study_context or {}).get("subtopic")}
             else:
                 candidate = active
             with closing(self._connect()) as db, db:
@@ -259,6 +270,8 @@ class AssessmentService:
                 else:
                     db.execute("INSERT INTO assessment_runs VALUES (?, ?, ?, ?, ?)",
                                (candidate["id"], learner, "generated:" + request_id, 0, _json(candidate)))
+                if candidate.get("format", "explained") != format:
+                    raise Conflict("В теме уже есть незавершённая проверочная другого формата")
                 response = self._public(candidate)
                 self._save_receipt(db, learner, request_id, fingerprint, response)
                 return response
@@ -281,6 +294,13 @@ class AssessmentService:
             rows = db.execute("""SELECT payload FROM assessment_runs WHERE learner=?
                 AND evidence_version LIKE 'generated:%' ORDER BY rowid DESC""", (learner,)).fetchall()
         return [self._public(json.loads(row["payload"])) for row in rows]
+
+    def active_generated(self, learner: str) -> dict | None:
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT payload FROM assessment_runs WHERE learner=?
+                AND evidence_version LIKE 'generated:%' AND json_extract(payload, '$.status')='active'
+                ORDER BY rowid DESC LIMIT 1""", (learner,)).fetchone()
+        return self._public(json.loads(row["payload"])) if row else None
 
     def _advance(self, learner, assessment_id, request_id, expected_version, fingerprint, transition):
         self._learner(learner)
@@ -330,13 +350,22 @@ class AssessmentService:
             exercise = Exercise(**state["exercises"][len(state["grades"])])
             if exercise.exercise_id != exercise_id:
                 raise Conflict("Обновите текущее задание")
-            utterance = normalized(text)
-            if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
-                    or asks_for_simplification(text) or asks_for_answer(text)):
-                return "Подсказки в проверочной отключены. Можно вернуться к обучению."
-            state["grades"].append(grade_submission(self.client, exercise, text))
+            format = state.get("format", "explained")
+            submitted = text
+            if format == "choice" and not hint:
+                if text not in {str(index) for index in range(len(exercise.options))}:
+                    raise ValueError("Выберите один из вариантов ответа")
+                submitted = exercise.options[int(text)]
+                grade = "verified" if submitted == exercise.answer else "incorrect"
+            else:
+                utterance = normalized(text)
+                if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
+                        or asks_for_simplification(text) or asks_for_answer(text)):
+                    return "Подсказки в проверочной отключены. Можно вернуться к обучению."
+                grade = grade_submission(self.client, exercise, text, format=format)
+            state["grades"].append(grade)
             if state.get("generated"):
-                state["submissions"].append(text)
+                state["submissions"].append(submitted)
             if len(state["grades"]) == len(state["exercises"]):
                 state["status"] = "completed"
                 if state.get("generated"):

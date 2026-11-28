@@ -1,8 +1,23 @@
 """Owner-scoped orchestration shared by the authenticated HTTP routes."""
 
-from app.generated_content import TOPICS, generate_course_exercises
+import re
+from datetime import datetime, timedelta, timezone
+
+from app.generated_content import ASSESSMENT_FORMATS, TOPICS, generate_course_exercises
+from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery
+from app.pedagogy import normalized
 from app.store import Conflict, NotFound
-from app.workspace import clean
+from app.topic_intent import identify_intent
+from app.workspace import clean, topic_key
+
+SWITCH = re.compile(r"^(?:давай\s+)?(?:(?:(?:я\s+)?хочу|можно)\s+)?(?:"
+                    r"(?:смен\w*|поменя\w*|переключ\w*)\s+(?:подтему|тему|задачу)(?:\s+(?:на|к|по))?"
+                    r"|перей(?:дем|ти|д[её]м)\s+(?:к|на)"
+                    r"|(?:теперь\s+)?(?:пореша(?:ем|ть)|потрениру(?:емся|юсь)|попрактику(?:емся|юсь)|разберем|разобрать|повторим|повторить)"
+                    r"|(?:а\s+)?теперь\s+хочу(?:\s+(?:решать|разобрать|повторить))?)(?:[\s:,.—-]+(.*))?$")
+CASUAL_SWITCH = re.compile(r"^давай\s+теперь\s+(.+)$")
+NEXT = re.compile(r"^(?:давай\s+)?(?:следующ\w+|нов(?:ую|ая)|друг(?:ую|ая))\s+задач\w*[.!?]*$")
+TOPIC_CHECK_POLICY = MasteryPolicy(minimum_exercises=2, minimum_unassisted=1, minimum_topics=1)
 
 
 def _require_fields(data, required, optional=()):
@@ -13,10 +28,6 @@ def _require_fields(data, required, optional=()):
 
 def _learner(folder):
     return f'account:{folder["account_id"]}:{folder["id"]}'
-
-
-def _topic_key(folder):
-    return folder["catalog_topic"] if folder["catalog_topic"] != "custom" else folder["topic"].casefold()
 
 
 def _initial_stats(topic):
@@ -30,8 +41,38 @@ def _difficulty(stats):
     return min(3, 1 + stats["solved"] // 2)
 
 
-def _previous_formulas(context):
-    return list(dict.fromkeys(chat["task"].splitlines()[-1][:180] for chat in context.get("previous_chats", []) if chat["task"]))
+def _subtopic_key(text):
+    if re.search(r"(?:∞|бесконечн|infty)", text, re.I):
+        return "infinity"
+    return identify_intent(text).subtopic_id or normalized(text)
+
+
+def _exercises(sessions):
+    exercises = []
+    for session in sessions:
+        exercises.extend(exercise for exercise in session.previous_exercises if exercise["task"])
+        if session.task:
+            note = ExerciseEvidence.from_session(session)
+            exercises.append({"task": session.task, "subtopic": session.subtopic, "difficulty": session.difficulty,
+                              "evidence": vars(note), "messages": [vars(message) for message in session.messages],
+                              "mistakes": session.mistakes[-4:]})
+    return sorted(exercises, key=lambda item: item["evidence"]["occurred_at"], reverse=True)
+
+
+def _mastery(exercises):
+    facts = [ExerciseEvidence(**item["evidence"]) for item in exercises]
+    distinct, independent = set(), set()
+    for item, fact in zip(exercises, facts):
+        if fact.verified:
+            key = fact.task_key or normalized(item["task"])
+            distinct.add(key)
+            if fact.hint_count == 0:
+                independent.add(key)
+    result = assess_mastery(facts, TOPIC_CHECK_POLICY)
+    supported = len({fact.task_key for fact in facts if fact.verified and fact.topic != "unclassified" and fact.task_key}) >= 2
+    ready = result["assessment_available"] if supported else len(distinct) >= 2 and bool(independent)
+    return {"confirmed_exercises": len(distinct), "independent_exercises": len(independent),
+            "readiness": ready, "weak_skills": result["weak_topics"]}
 
 
 class WorkspaceService:
@@ -42,26 +83,90 @@ class WorkspaceService:
 
     def stats(self, account_id):
         by_topic = {item["topic"]: {**_initial_stats(item["topic"]), **item} for item in self.repository.topic_stats(account_id)}
+        representative = {}
         for listed in self.repository.folders(account_id):
             if listed["free"]:
                 continue
             folder = {**listed, "account_id": account_id}
-            topic = _topic_key(folder)
+            topic = topic_key(folder)
+            representative[topic] = folder
             totals = by_topic.setdefault(topic, _initial_stats(topic))
             for control in self.assessments.generated_history(_learner(folder)):
                 if control["status"] == "completed":
                     totals["assessments"] += 1
                     totals["correct"] += control["result"]["score"]
                     totals["answered"] += control["result"]["max_score"]
-        return [{**item, "difficulty": _difficulty(item)} for item in by_topic.values()]
+        return [{**item, "difficulty": self.context(representative[topic])["progress"]["difficulty"]
+                 if topic in representative else _difficulty(item)} for topic, item in by_topic.items()]
 
-    def context(self, folder, exclude=""):
-        context = self.repository.context(folder, exclude)
-        if not context:
-            return context
-        topic = _topic_key(folder)
-        stats = next((item for item in self.stats(folder["account_id"]) if item["topic"] == topic), _initial_stats(topic))
-        return {**context, "progress": stats}
+    def context(self, folder, exclude="", *, session=None, subtopic=""):
+        if folder["free"]:
+            return {}
+        sessions = self.repository.practice_sessions(folder, exclude)
+        if session is not None:
+            sessions.append(session)
+        exercises = _exercises(sessions)
+        focused = []
+        if subtopic:
+            key = _subtopic_key(subtopic)
+            focused = [item for item in exercises if item["subtopic"] and _subtopic_key(item["subtopic"]) == key]
+        history_exercises = [item for item in focused + [item for item in exercises if item not in focused]
+                             if any(message["role"] == "user" for message in item["messages"])]
+        history = [{"task": item["task"][:450], "subtopic": item["subtopic"],
+                    "confirmed": item["evidence"]["verified"], "hint_count": item["evidence"]["hint_count"],
+                    "mistakes": [note[:175] for note in item["mistakes"]],
+                    "student_notes": [message["content"][:350] for message in item["messages"] if message["role"] == "user"][-2:]}
+                   for item in history_exercises[:6]]
+        stats = _initial_stats(topic_key(folder))
+        stats["chats"] = len(sessions)
+        stats["solved"] = len({normalized(item["task"]) for item in (focused or exercises) if item["evidence"]["verified"]})
+        outcomes = []
+        for related in self.repository.folders(folder["account_id"]):
+            if related["free"] or topic_key(related) != topic_key(folder):
+                continue
+            results = self.assessments.generated_history(_learner({**related, "account_id": folder["account_id"]}))
+            outcomes.extend(item for item in results if item["status"] == "completed")
+        matching = [work for work in outcomes if subtopic and work.get("subtopic") and _subtopic_key(work["subtopic"]) == key]
+        outcomes = sorted(matching or outcomes, key=lambda work: work["result"]["submitted_at"] or "", reverse=True)[:3]
+        stats["assessments"] = len(outcomes)
+        stats["correct"] = sum(work["result"]["score"] for work in outcomes)
+        stats["answered"] = sum(work["result"]["max_score"] for work in outcomes)
+        weak_tasks = [review["exercise"]["task"][:350] for work in outcomes for review in work["result"]["reviews"]][:4]
+        mastery = _mastery(exercises)
+        difficulty = _difficulty(stats)
+        recent_attempts = focused or exercises
+        latest = next((item for item in recent_attempts if item["evidence"]["verified"] or item["mistakes"]), None)
+        if stats["answered"] < 3 and latest and latest["evidence"]["verified"] and latest["evidence"]["hint_count"] == 0:
+            profile = _mastery(focused) if focused else mastery
+            difficulty = max(difficulty, min(3, 1 + profile["independent_exercises"]))
+        elif latest and latest["mistakes"]:
+            difficulty = max(1, difficulty - 1)
+        return {"topic": folder["topic"], "subtopic": subtopic, "materials": folder.get("material", ""),
+                "previous_chats": history, "recent_tasks": [item["task"] for item in exercises[:12]],
+                "progress": {**stats, **mastery, "weak_tasks": weak_tasks, "difficulty": difficulty}}
+
+    def _offer(self, folder, chat, session):
+        if folder["free"] or chat["review_key"] or session.status != "completed" or session.choosing_subtopic:
+            return None
+        decision = self.repository.offer(session.id, session.exercise_number)
+        if decision is not None:
+            if decision["decision"] == "declined":
+                return {"id": session.exercise_number, "status": "declined"}
+            return {"id": session.exercise_number, "status": "ready" if decision["work_id"] else "confirmed",
+                    "format": decision["decision"], "work_id": decision["work_id"]}
+        work = self.assessments.active_generated(_learner(folder))
+        if work:
+            return {"status": "existing", "work_id": work["assessment_id"]}
+        context = self.context(folder, session.id, session=session, subtopic=session.subtopic)
+        if context["progress"]["readiness"]:
+            return {"id": session.exercise_number, "status": "pending"}
+        return None
+
+    def _view_session(self, folder, chat, session, response=None):
+        public = response if response is not None else session.public()
+        if public["version"] == session.version:
+            public["assessment_offer"] = self._offer(folder, chat, session)
+        return public
 
     def get(self, account_id, path):
         parts = path.strip("/").split("/")
@@ -69,6 +174,20 @@ class WorkspaceService:
             return self.repository.folders(account_id)
         if parts == ["stats"]:
             return self.stats(account_id)
+        if parts == ["dashboard"]:
+            today = datetime.now(timezone.utc).date()
+            start = today - timedelta(days=today.weekday(), weeks=25)
+            activity = {(item["date"], item["id"]): {**item, "works": 0}
+                        for item in self.repository.activity(account_id, start.isoformat())}
+            for work in self.get(account_id, "assessments"):
+                if not work["date"] or work["date"][:10] < start.isoformat():
+                    continue
+                date = work["date"][:10]
+                item = activity.setdefault((date, work["folder_id"]), {"date": date, "id": work["folder_id"],
+                    "name": work["folder_name"], "turns": 0, "works": 0})
+                item["works"] += 1
+            return {"start": start.isoformat(), "today": today.isoformat(), "activity": list(activity.values()),
+                    "stats": [row for row in self.stats(account_id) if row["topic"] != "free"]}
         if parts == ["assessments"]:
             history = []
             for folder in self.repository.folders(account_id):
@@ -85,7 +204,8 @@ class WorkspaceService:
             return {**folder, "chats": self.repository.chats(folder["id"])}
         if len(parts) == 2 and parts[0] == "chats":
             chat = self.repository.chat(account_id, parts[1])
-            return {"chat": chat, "session": self.tutor.store.get(parts[1]).public()}
+            folder = self.repository.folder(account_id, chat["folder_id"])
+            return {"chat": chat, "session": self._view_session(folder, chat, self.tutor.store.get(parts[1]))}
         if len(parts) in {3, 4} and parts[0] == "folders" and parts[2] == "assessments":
             folder = self._assessment_folder(account_id, parts[1])
             if len(parts) == 3:
@@ -96,26 +216,82 @@ class WorkspaceService:
     def _assessment_folder(self, account_id, folder_id):
         folder = self.repository.folder(account_id, folder_id)
         if folder["free"]:
-            raise NotFound("Проверочные доступны в тематических папках")
+            raise NotFound("Проверочные доступны в учебных темах")
         return folder
 
     def create_chat(self, folder, data):
         _require_fields(data, (), ("task", "catalog_topic", "title"))
         task = clean(data.get("task", ""), 4000)
         title = clean(data.get("title", ""), 96)
-        context = self.context(folder)
         topic = data.get("catalog_topic", "") if folder["free"] else folder["catalog_topic"]
         if not isinstance(topic, str) or (topic and topic not in TOPICS):
             raise ValueError("Выберите тему из списка")
-        difficulty = _difficulty(context["progress"]) if context else 2
+        context = self.context(folder)
+        difficulty = context["progress"]["difficulty"] if context else 2
+        if not task and not folder["free"]:
+            meta = {"folder_id": folder["id"], "title": title or "Новый чат", "study_topic": topic_key(folder)}
+            return self.tutor.create(workspace=meta, difficulty=difficulty,
+                                     opening_question="Что конкретно хочешь повторить по этой теме?")
         if not task:
             if not topic or (folder["free"] and topic == "custom"):
                 raise ValueError("Выберите тему или введите условие")
-            exercise = generate_course_exercises(self.tutor.client, topic, difficulty, 1, _previous_formulas(context), study_context=context)[0]
+            exercise = generate_course_exercises(self.tutor.client, topic, difficulty, 1)[0]
             task, title = exercise.task, exercise.title
         meta = {"folder_id": folder["id"], "title": title or task.splitlines()[0][:76],
-                "study_topic": "free" if folder["free"] else _topic_key(folder)}
+                "study_topic": "free" if folder["free"] else topic_key(folder)}
         return self.tutor.create(task=task, difficulty=difficulty, workspace=meta)
+
+    def _practice(self, folder, session, text, change):
+        text = clean(text, 4000, 1)
+        words = normalized(text).strip(".!? «»")
+        switch = SWITCH.fullmatch(words) or CASUAL_SWITCH.fullmatch(words)
+        if session.choosing_subtopic or not session.task:
+            subtopic = switch[1] if switch else text
+        elif NEXT.fullmatch(words):
+            subtopic = session.subtopic or folder["topic"]
+        elif change or switch:
+            subtopic = switch[1] if switch else text
+        else:
+            return None
+        if not subtopic or subtopic in {"другая", "другую", "новая", "новую"}:
+            return "clarify"
+        subtopic = subtopic[:140]
+        intent = identify_intent(text, previous_topic=folder["catalog_topic"])
+        if intent.kind == "out_of_domain":
+            return "clarify"
+        context = self.context(folder, session.id, session=session, subtopic=subtopic)
+        difficulty = context["progress"]["difficulty"]
+        task = intent.task
+        if not task:
+            excluded = list(dict.fromkeys(item.splitlines()[-1] for item in context["recent_tasks"]))
+            task = generate_course_exercises(self.tutor.client, folder["catalog_topic"], difficulty, 1, excluded,
+                                             study_context=context)[0].task
+        return task, subtopic, difficulty
+
+    def _decide(self, folder, chat, data):
+        _require_fields(data, ("offer_id", "decision"))
+        episode, decision = data["offer_id"], data["decision"]
+        if type(episode) is not int or episode < 0 or not isinstance(decision, str) or decision not in ASSESSMENT_FORMATS | {"declined"}:
+            raise ValueError("Проверьте решение по проверочной")
+        session = self.tutor.store.get(chat["session_id"])
+        previous = self.repository.offer(session.id, episode)
+        if previous is None:
+            offer = self._offer(folder, chat, session)
+            if not offer or offer["status"] != "pending" or offer["id"] != episode:
+                raise Conflict("Предложение изменилось. Обновите чат.")
+        saved = previous or self.repository.decide_offer(session.id, episode, decision, session.version)
+        if saved["decision"] != decision:
+            raise Conflict("Решение по этому предложению уже сохранено")
+        if decision != "declined" and not saved["work_id"]:
+            subtopic = session.subtopic
+            if episode < len(session.previous_exercises):
+                subtopic = session.previous_exercises[episode]["subtopic"]
+            context = self.context(folder, session.id, session=session, subtopic=subtopic)
+            work = self.assessments.start_generated(_learner(folder), topic=folder["catalog_topic"],
+                difficulty=context["progress"]["difficulty"], study_context=context, format=decision,
+                request_id=f"offer:{session.id}:{episode}")
+            self.repository.link_offer(session.id, episode, work["assessment_id"])
+        return self._view_session(folder, chat, self.tutor.store.get(session.id))
 
     def _review(self, folder, work_id, exercise_id):
         work = self.assessments.get(_learner(folder), work_id)
@@ -128,7 +304,7 @@ class WorkspaceService:
         if existing:
             return self.tutor.store.get(existing).public()
         meta = {"folder_id": folder["id"], "title": f'Разбор: {review["exercise"]["title"]}',
-                "study_topic": _topic_key(folder), "review_key": review_key, "review_text": review["submission"]}
+                "study_topic": topic_key(folder), "review_key": review_key, "review_text": review["submission"]}
         try:
             return self.tutor.create(task=review["exercise"]["task"], workspace=meta)
         except Conflict:
@@ -142,24 +318,30 @@ class WorkspaceService:
                 raise ValueError("Выберите учебный раздел")
             return 201, self.repository.create_folder(account_id, **data)
         if len(parts) == 3 and parts[0] == "chats" and parts[2] == "messages":
-            _require_fields(data, ("text", "request_id", "expected_version"), ("hint",))
+            _require_fields(data, ("text", "request_id", "expected_version"), ("hint", "change_subtopic"))
             chat = self.repository.chat(account_id, parts[1])
             folder = self.repository.folder(account_id, chat["folder_id"])
-            context = self.context(folder, parts[1])
+            before = self.tutor.store.get(parts[1])
+            context = self.context(folder, parts[1], session=before if not chat["review_key"] else None, subtopic=before.subtopic)
             if chat["review_text"] is not None:
                 context["assessment_submission"] = chat["review_text"][:2500]
-            return 200, self.tutor.reply(parts[1], **data, study_context=context)
+            practice = None
+            if not folder["free"] and not chat["review_key"]:
+                practice = lambda session, text, change: self._practice(folder, session, text, change)
+            if data.get("change_subtopic") and practice is None:
+                raise ValueError("Смена подтемы доступна в учебной теме")
+            result = self.tutor.reply(parts[1], **data, study_context=context, practice=practice)
+            return 200, self._view_session(folder, chat, self.tutor.store.get(parts[1]), result)
+        if len(parts) == 3 and parts[0] == "chats" and parts[2] == "assessment-offer":
+            chat = self.repository.chat(account_id, parts[1])
+            folder = self._assessment_folder(account_id, chat["folder_id"])
+            return 200, self._decide(folder, chat, data)
         if len(parts) >= 3 and parts[0] == "folders":
             if parts[2:] == ["chats"]:
                 return 201, self.create_chat(self.repository.folder(account_id, parts[1]), data)
             if parts[2] == "assessments":
                 folder = self._assessment_folder(account_id, parts[1])
                 learner = _learner(folder)
-                if len(parts) == 3:
-                    _require_fields(data, ("request_id",))
-                    context = self.context(folder)
-                    return 201, self.assessments.start_generated(learner, topic=folder["catalog_topic"],
-                        difficulty=_difficulty(context["progress"]), study_context=context, **data)
                 if len(parts) == 5 and parts[4] == "submissions":
                     _require_fields(data, ("text", "request_id", "expected_version", "exercise_id"))
                     return 200, self.assessments.submit(learner, parts[3], **data)

@@ -5,7 +5,7 @@ from uuid import uuid4
 from app.assessment_tasks import Exercise
 from app.gigachat import ProviderFormatError
 from app.pedagogy import normalized
-from app.prompts import GENERATE_COURSE, VERIFY_COURSE
+from app.prompts import GENERATE_CHOICES, GENERATE_COURSE, VERIFY_COURSE
 
 TOPICS = {
     "limits": "пределы функций",
@@ -18,6 +18,7 @@ TOPICS = {
 }
 
 FIELD_LIMITS = {"title": 80, "instruction": 260, "formula": 180, "answer": 160, "criteria": 230}
+ASSESSMENT_FORMATS = {"choice", "short", "explained"}
 
 
 def validate_selection(topic, difficulty):
@@ -25,27 +26,44 @@ def validate_selection(topic, difficulty):
         raise ValueError("Выберите тему и сложность от 1 до 3")
 
 
-def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, study_context=None):
+def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, study_context=None, format="explained"):
     validate_selection(topic, difficulty)
     context = {"topic": TOPICS[topic], "difficulty": difficulty, "count": count, "excluded": list(excluded)}
+    if format != "explained":
+        context["format"] = format
     if study_context:
         context["study_context"] = study_context
     excluded_keys = {normalized(formula) for formula in excluded}
+    fields = set(FIELD_LIMITS)
+    if format == "choice":
+        fields.add("options")
     for _ in range(2):
         try:
-            response = client.complete_json(GENERATE_COURSE, context)
+            response = client.complete_json(GENERATE_CHOICES if format == "choice" else GENERATE_COURSE, context)
             items = response.get("items") if set(response) == {"items"} else None
             if not isinstance(items, list) or len(items) != count:
                 continue
             cleaned = []
             formulas = set(excluded_keys)
             for item in items:
-                if not isinstance(item, dict) or set(item) != set(FIELD_LIMITS) or any(
+                if not isinstance(item, dict) or set(item) != fields or any(
                     not isinstance(item[key], str) or not 1 <= len(item[key].strip()) <= limit
                     for key, limit in FIELD_LIMITS.items()
                 ):
                     break
-                item = {key: value.strip() for key, value in item.items()}
+                cleaned_item = {key: item[key].strip() for key in FIELD_LIMITS}
+                if format == "choice":
+                    options = item["options"]
+                    if not isinstance(options, list) or len(options) != 4 or any(
+                        not isinstance(option, str) or not 1 <= len(option.strip()) <= 160 or "\n" in option
+                        for option in options
+                    ):
+                        break
+                    options = [option.strip() for option in options]
+                    if len({normalized(option) for option in options}) != 4 or cleaned_item["answer"] not in options:
+                        break
+                    cleaned_item["options"] = options
+                item = cleaned_item
                 formula_key = normalized(item["formula"])
                 if formula_key in formulas or any(char in item["formula"] for char in "\r\n`$<>"):
                     break
@@ -54,10 +72,12 @@ def generate_course_exercises(client, topic, difficulty, count, excluded=(), *, 
             if len(cleaned) != count:
                 continue
             verdict = client.complete_json(VERIFY_COURSE, {"topic": context["topic"], "difficulty": difficulty,
-                "topic_label": (study_context or {}).get("topic"), "items": cleaned})
+                "topic_label": (study_context or {}).get("topic"), "subtopic": (study_context or {}).get("subtopic"),
+                "items": cleaned})
             if set(verdict) == {"valid"} and verdict["valid"] is True:
                 return [Exercise(str(uuid4()), topic, difficulty, f'{item["instruction"]}\n{item["formula"]}',
-                                 item["answer"], item["criteria"], item["title"], True) for item in cleaned]
+                                 item["answer"], item["criteria"], item["title"], True,
+                                 tuple(item.get("options", ()))) for item in cleaned]
         except ProviderFormatError:
             continue
     raise ProviderFormatError("Не удалось получить проверенные задания от GigaChat. Попробуйте ещё раз.")

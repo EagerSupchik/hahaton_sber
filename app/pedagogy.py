@@ -166,6 +166,11 @@ FALLBACK_QUESTIONS = {
         "Что происходит с выражением при подстановке указанного значения?",
         "При каких близких значениях переменной выражение определено?",
     ),
+    "derivative": (
+        "Как устроено выражение, производную которого нужно найти?",
+        "Какое правило дифференцирования подходит к этому выражению?",
+        "Как можно проверить, что ты учёл все части исходной функции?",
+    ),
     "other": (
         "Какое ограничение из условия важно проверить в твоём рассуждении?",
         "Какие данные из условия уже можно использовать в твоём рассуждении?",
@@ -181,7 +186,9 @@ TRIG_FUNCTION = re.compile(r"(?:\\|\b)(?:sin|cos|tg|tan|ctg|cot)(?=\s*[(\[{]|\s|
 def safe_fallback(task: str, previous_questions: list[str], student: str = "", *, hint: bool = False) -> str:
     """Choose a fresh, static question about the structure, without echoing user data."""
     task = normalized(task)
-    if not LIMIT_TASK.search(task):
+    if not LIMIT_TASK.search(task) and re.search(r"\bпроизводн\w*|\bпродифференцир\w*", task):
+        kind = "derivative"
+    elif not LIMIT_TASK.search(task):
         kind = "other"
     elif re.search(r"√|sqrt|корень|подкоренн", task):
         kind = "radical"
@@ -196,7 +203,7 @@ def safe_fallback(task: str, previous_questions: list[str], student: str = "", *
     options = FALLBACK_QUESTIONS[kind]
     if hint and kind == "radical" and previous_questions and "числител" in normalized(previous_questions[-1]):
         options = ("Что в числителе находится под знаком корня?",) + options
-    if kind != "other":
+    if kind in {"radical", "trigonometric", "power", "fraction", "limit"}:
         student = normalized(student)
         if kind == "power" and re.search(r"замен|ввел|введ", student):
             options = ("Какой вид имеет показатель после твоей замены переменной?",) + options

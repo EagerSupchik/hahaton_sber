@@ -21,6 +21,8 @@ button:disabled { cursor: default; opacity: .54; }
   .ws-platform[data-theme='system'] { --body: #122019; --surface: #1b2a21; --soft: #24382b; --mint: #254633; --ink: #e7f4e9; --muted: #abc1b1; --line: #394e3f; --green: #81e4a4; --green-hover: #a3edba; --green-text: #a0e8b7; --on-green: #153422; --danger: #ffc6bb; --danger-bg: #422d2a; color-scheme: dark; }
 }
 .ws-platform :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+.ws-platform.is-nav-collapsed { grid-template-columns: minmax(0, 1fr); }
+@media (min-width: 761px) { .ws-platform.is-nav-collapsed > .ws-nav { display: none; } }
 .ws-platform svg { flex: 0 0 auto; vertical-align: middle; }
 .ws-nav { min-height: 0; min-width: 0; z-index: 8; padding: 22px 14px 14px; border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; gap: 22px; overflow: auto; }
 .ws-brand { display: flex; align-items: center; gap: 11px; align-self: start; border: 0; padding: 0; margin-left: 8px; background: transparent; color: var(--ink); font-weight: 760; font-size: 25px; letter-spacing: -.055em; }
@@ -42,7 +44,8 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-top-account { margin-left: auto; }
 .ws-icon-button { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; flex: 0 0 auto; border: 0; border-radius: 12px; background: var(--soft); color: var(--green-text); }
 .ws-icon-button:hover, .ws-top-account:hover { background: var(--mint); }
-.ws-mobile-menu,.ws-folder-toggle,.ws-scrim,.ws-folder-scrim { display: none; }
+.ws-folder-toggle,.ws-scrim,.ws-folder-scrim { display: none; }
+.ws-menu-toggle { background: transparent; color: var(--muted); }
 .ws-main-body { display: flex; min-height: 0; min-width: 0; flex: 1; }
 .ws-main-content { min-width: 0; min-height: 0; flex: 1; overflow: auto; scrollbar-width: thin; }
 .ws-content-inner { width: min(100% - 64px, 1120px); margin-inline: auto; padding-block: 37px 42px; }
@@ -96,7 +99,7 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-empty h2 { color: var(--ink); font-size: 1.22rem; font-weight: 700; }
 .ws-stats { display: grid; gap: 9px; }
 .ws-stats article { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); }
-.ws-stats h2 { font-size: 1.13rem; }
+.ws-stats h3 { font-size: 1.13rem; }
 .ws-stats strong { color: var(--green-text); }
 .ws-stats p { color: var(--muted); font-size: .88rem; margin-top: 4px; }
 
@@ -139,6 +142,10 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-composer { padding: 7px; background: var(--surface); border-radius: 17px; border: 1px solid var(--line); }
 .ws-composer textarea { border: 0; max-height: 145px; min-height: 43px; }
 .ws-compose-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.ws-composer-tool, .ws-composer-tool.ws-file { display: inline-flex; align-items: center; justify-content: center; align-self: center; gap: 6px; width: 36px; height: 36px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--muted); font-size: .83rem; font-weight: 650; }
+.ws-composer-tool:hover:not(:disabled), .ws-composer-tool[aria-pressed='true'] { background: var(--soft); color: var(--green-text); }
+.ws-composer-tool.ws-composer-switch { width: auto; padding-inline: 8px; }
+.ws-composer-tool:has(input:disabled) { opacity: .54; }
 .ws-send { margin-left: auto; min-height: 38px; padding: 5px 10px; }
 .ws-inline { display: inline-flex; width: max-content; max-width: 100%; min-height: 32px; padding: 5px 6px; }
 .ws-file { display: inline-flex; align-items: center; align-self: start; flex: 0 1 auto; gap: 5px; position: relative; width: max-content; max-width: 100%; border-radius: 8px; color: var(--green-text); padding: 5px; font-size: .85rem; font-weight: 700; }
@@ -154,6 +161,14 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-composer-file p { color: var(--muted); font-size: .8rem; }
 .ws-completed { display: flex; gap: 8px; align-items: center; color: var(--green-text); }
 .ws-completed button { margin-left: auto; }
+.ws-offer { margin-block: 14px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; max-width: 590px; padding: 15px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.ws-offer > svg { color: var(--green-text); }
+.ws-offer .ws-inline { display: flex; margin-top: 5px; }
+.ws-offer-formats, .ws-check-options { margin: 9px 0; border: 0; padding: 0; display: grid; gap: 5px; }
+.ws-offer-formats legend, .ws-check-options legend { padding: 0; color: var(--muted); margin-bottom: 5px; font-size: .84rem; }
+.ws-offer-formats label, .ws-check-options label { display: flex; align-items: center; width: fit-content; max-width: 100%; gap: 8px; padding: 4px 0; overflow-wrap: anywhere; }
+.ws-offer-formats input, .ws-check-options input { flex: 0 0 auto; accent-color: var(--green); }
+.ws-offer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
 .ws-check-summary { display: flex; align-items: center; gap: 10px; padding: 13px; border-radius: 18px; background: var(--mint); color: var(--green-text); margin: 12px 0; }
 .ws-check-summary strong { font-size: 1.08rem; }
@@ -162,6 +177,8 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-check-result b { margin-left: auto; white-space: nowrap; font-size: 1.3rem; }
 .ws-check-sheet { border: 1px solid var(--line); background: var(--surface); border-radius: 19px; padding: 15px; display: grid; gap: 9px; }
 .ws-check-sheet > button { justify-self: start; }
+.ws-check-options label { width: 100%; min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.ws-check-options label:has(input:checked) { background: var(--soft); border-color: var(--green); }
 .ws-check-history,.ws-review-list { margin-top: 16px; display: grid; gap: 6px; }
 .ws-check-history h2,.ws-review-list h2 { font-size: 1.2rem; }
 .ws-history-item { display: flex; align-items: center; gap: 8px; padding: 10px; min-height: 43px; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); }
@@ -176,6 +193,29 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-spinner { width: 19px; height: 19px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--green); animation: ws-spin .7s linear infinite; }
 @keyframes ws-spin { to { transform: rotate(1turn); } }
 
+.ws-metrics { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+.ws-metrics article { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 8px; flex: 1 1 146px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); }
+.ws-metrics article svg { color: var(--green-text); }
+.ws-metrics article span { color: var(--muted); font-size: .87rem; }
+.ws-metrics article strong { grid-column: 1 / -1; font-size: 1.7rem; }
+.ws-activity { display: grid; gap: 7px; padding: clamp(12px, 3vw, 24px); border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+.ws-activity h2, .ws-dashboard-progress h2 { font-size: 1.22rem; }
+.ws-calendar-scroll { max-width: 100%; overflow: auto; padding: 7px 3px; scrollbar-width: thin; }
+.ws-calendar { display: grid; grid-template-columns: 23px repeat(26, 16px); grid-template-rows: 24px repeat(7, 16px); gap: 4px; width: max-content; font-size: .73rem; color: var(--muted); }
+.ws-calendar-month { grid-row: 1; white-space: nowrap; align-self: end; }
+.ws-calendar-weekday { grid-column: 1; align-self: center; }
+.ws-calendar-day { box-sizing: border-box; width: 16px; height: 16px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); }
+.ws-calendar-day[data-shade='1'] { background: color-mix(in srgb, var(--green) 28%, var(--surface)); }
+.ws-calendar-day[data-shade='2'] { background: color-mix(in srgb, var(--green) 50%, var(--surface)); }
+.ws-calendar-day[data-shade='3'] { background: color-mix(in srgb, var(--green) 72%, var(--surface)); }
+.ws-calendar-day[data-shade='4'] { background: var(--green); }
+.ws-calendar-day[aria-pressed='true'] { outline: 1px solid var(--ink); outline-offset: 1px; }
+.ws-calendar-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--muted); font-size: .75rem; }
+.ws-calendar-legend span { width: 11px; height: 11px; }
+.ws-calendar-detail { display: grid; justify-items: start; gap: 4px; padding-top: 10px; }
+.ws-calendar-detail .ws-inline { flex-wrap: wrap; }
+.ws-dashboard-progress { display: grid; gap: 8px; margin-top: 22px; }
+
 @media (max-width: 1170px) {
   .ws-folder-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ws-platform { grid-template-columns: 190px minmax(0, 1fr); }
@@ -185,7 +225,7 @@ button:disabled { cursor: default; opacity: .54; }
   .ws-platform { display: block; }
   .ws-main { height: 100%; }
   .ws-topbar { min-height: 52px; padding: 0 9px; }
-  .ws-mobile-menu, .ws-folder-toggle { display: inline-grid; }
+  .ws-folder-toggle { display: inline-grid; }
   .ws-folder-toggle { margin-left: auto; }
   .ws-folder-toggle + .ws-top-account { margin-left: 0; }
   .ws-nav, .ws-folder-nav-wrap { position: fixed; inset: 0 auto 0 0; width: min(265px, 87vw); display: none; }

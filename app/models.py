@@ -86,9 +86,14 @@ class Session:
     hint_count: int | None = None
     scaffold_origin: str = ""
     scaffold_depth: int = 0
+    subtopic: str = ""
+    previous_exercises: list[dict] = field(default_factory=list)
+    exercise_number: int = 0
+    choosing_subtopic: bool = False
+    task_after: int = 0
 
     def public(self) -> dict:
-        return {
+        result = {
             "id": self.id,
             "task": self.task,
             "scenario_id": self.scenario_id,
@@ -100,6 +105,17 @@ class Session:
             "messages": [asdict(message) for message in self.messages],
             "created_at": self.created_at,
         }
+        if self.previous_exercises or self.choosing_subtopic:
+            messages, tasks = [], []
+            for exercise in self.previous_exercises:
+                if exercise["task"]:
+                    tasks.append({"index": len(messages) + exercise["task_after"], "task": exercise["task"]})
+                messages.extend(exercise["messages"])
+            if self.task:
+                tasks.append({"index": len(messages) + self.task_after, "task": self.task})
+            result.update(messages=messages + result["messages"], tasks=tasks, subtopic=self.subtopic,
+                          choosing_subtopic=self.choosing_subtopic)
+        return result
 
 
 @dataclass(frozen=True)

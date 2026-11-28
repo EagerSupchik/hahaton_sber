@@ -72,6 +72,11 @@ class WorkspaceStore:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS workspace_chats_folder ON workspace_chats(folder_id, created_at);
+                CREATE TABLE IF NOT EXISTS workspace_check_offers (
+                    session_id TEXT NOT NULL REFERENCES workspace_chats(session_id), episode INTEGER NOT NULL,
+                    decision TEXT NOT NULL, work_id TEXT,
+                    PRIMARY KEY(session_id, episode)
+                );
             """)
 
     def _connect(self):
@@ -158,7 +163,7 @@ class WorkspaceStore:
         with closing(self._connect()) as db:
             row = db.execute("SELECT * FROM study_folders WHERE account_id=? AND id=?", (account_id, folder_id)).fetchone()
         if row is None:
-            raise NotFound("Папка не найдена")
+            raise NotFound("Тема не найдена")
         return dict(row)
 
     def create_folder(self, account_id, *, name, topic, catalog_topic, material="", parent_id=None):
@@ -166,9 +171,7 @@ class WorkspaceStore:
         topic = clean(topic, 140, 2)
         material = clean(material, 6000)
         if parent_id is not None:
-            parent = self.folder(account_id, clean(parent_id, 36, 36))
-            if parent["free"]:
-                raise ValueError("В свободных чатах нет подпапок")
+            raise ValueError("Создайте отдельную тему")
         folder_id = str(uuid4())
         with closing(self._connect()) as db, db:
             db.execute("INSERT INTO study_folders VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
@@ -185,7 +188,9 @@ class WorkspaceStore:
 
     def chats(self, folder_id):
         with closing(self._connect()) as db:
-            rows = db.execute("""SELECT c.session_id AS id, c.title, c.created_at, json_extract(s.payload, '$.status') AS status
+            rows = db.execute("""SELECT c.session_id AS id, COALESCE(NULLIF(c.title, 'Новый чат'),
+                    NULLIF(json_extract(s.payload, '$.subtopic'), ''), c.title) AS title,
+                    c.created_at, json_extract(s.payload, '$.status') AS status
                 FROM workspace_chats c JOIN sessions s ON s.id=c.session_id WHERE c.folder_id=?
                 ORDER BY c.created_at DESC, c.session_id""", (folder_id,)).fetchall()
         return [dict(row) for row in rows]
@@ -205,7 +210,9 @@ class WorkspaceStore:
     def topic_stats(self, account_id):
         with closing(self._connect()) as db:
             rows = db.execute("""SELECT c.study_topic AS topic, count(*) AS chats,
-                sum(CASE WHEN json_extract(s.payload, '$.status')='completed' THEN 1 ELSE 0 END) AS solved
+                sum((json_extract(s.payload, '$.status')='completed') + (SELECT count(*)
+                    FROM json_each(s.payload, '$.previous_exercises') e
+                    WHERE json_extract(e.value, '$.evidence.verified')=1)) AS solved
                 FROM workspace_chats c JOIN study_folders f ON f.id=c.folder_id JOIN sessions s ON s.id=c.session_id
                 WHERE f.account_id=? AND c.review_key IS NULL GROUP BY c.study_topic""", (account_id,)).fetchall()
         return [dict(row) for row in rows]
@@ -215,16 +222,53 @@ class WorkspaceStore:
             row = db.execute("SELECT session_id FROM workspace_chats WHERE review_key=?", (review_key,)).fetchone()
         return row["session_id"] if row else None
 
-    def context(self, folder, exclude=""):
-        if folder["free"]:
-            return {}
+    def practice_sessions(self, folder, exclude=""):
         with closing(self._connect()) as db:
             rows = db.execute("""SELECT s.payload FROM workspace_chats c JOIN sessions s ON s.id=c.session_id
-                WHERE c.folder_id=? AND c.session_id<>?
-                ORDER BY c.created_at DESC, c.session_id LIMIT 4""", (folder["id"], exclude)).fetchall()
-        history = []
-        for row in rows:
-            session = json.loads(row["payload"])
-            history.append({"task": session["task"][:450], "completed": session["status"] == "completed",
-                            "student_notes": [message["content"][:350] for message in session["messages"] if message["role"] == "user"][-2:]})
-        return {"topic": folder["topic"], "materials": folder["material"], "previous_chats": history}
+                JOIN study_folders f ON f.id=c.folder_id
+                WHERE f.account_id=? AND c.study_topic=? AND f.free=0 AND c.session_id<>? AND c.review_key IS NULL
+                ORDER BY c.created_at DESC, c.session_id LIMIT 24""",
+                (folder["account_id"], topic_key(folder), exclude)).fetchall()
+        return [self.store._decode(row["payload"]) for row in rows]
+
+    def activity(self, account_id, start):
+        with closing(self._connect()) as db:
+            rows = db.execute("""WITH owned AS (
+                    SELECT f.id, f.name, s.payload FROM study_folders f
+                    JOIN workspace_chats c ON c.folder_id=f.id JOIN sessions s ON s.id=c.session_id
+                    WHERE f.account_id=? AND f.free=0
+                ), messages AS (
+                    SELECT o.id,o.name,m.value FROM owned o,json_each(o.payload, '$.messages') m
+                    UNION ALL
+                    SELECT o.id,o.name,m.value FROM owned o,json_each(o.payload, '$.previous_exercises') e,
+                        json_each(e.value, '$.messages') m
+                ) SELECT id,name,substr(json_extract(value, '$.created_at'),1,10) AS date,count(*) AS turns
+                    FROM messages WHERE json_extract(value, '$.role')='user' AND date>=?
+                    GROUP BY id,name,date ORDER BY date,name""", (account_id, start)).fetchall()
+        return [dict(row) for row in rows]
+
+    def offer(self, chat_id, episode):
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT decision, work_id FROM workspace_check_offers WHERE session_id=? AND episode=?",
+                             (chat_id, episode)).fetchone()
+        return dict(row) if row else None
+
+    def decide_offer(self, chat_id, episode, decision, version):
+        with closing(self._connect()) as db, db:
+            db.execute("""INSERT INTO workspace_check_offers
+                SELECT id, ?, ?, NULL FROM sessions WHERE id=? AND version=?
+                ON CONFLICT(session_id, episode) DO NOTHING""", (episode, decision, chat_id, version))
+            row = db.execute("SELECT decision, work_id FROM workspace_check_offers WHERE session_id=? AND episode=?",
+                             (chat_id, episode)).fetchone()
+            if row is None:
+                raise Conflict("Чат изменился. Обновите предложение.")
+            return dict(row)
+
+    def link_offer(self, chat_id, episode, work_id):
+        with closing(self._connect()) as db, db:
+            db.execute("UPDATE workspace_check_offers SET work_id=? WHERE session_id=? AND episode=?",
+                       (work_id, chat_id, episode))
+
+
+def topic_key(folder):
+    return folder["catalog_topic"] if folder["catalog_topic"] != "custom" else folder["topic"].casefold()

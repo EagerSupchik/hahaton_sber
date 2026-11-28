@@ -32,6 +32,12 @@ export function MathText({ text }) {
   return text.split(TOKENS).map((part, index) => index % 2 ? <Formula key={index} value={part} inline={!part.startsWith('$$') && !part.startsWith('\\[')} /> : part);
 }
 
+export function AnswerText({ text }) {
+  const hasDelimiter = text.split(TOKENS).length > 1;
+  const isFormula = !/[а-яё]/iu.test(text) && (/^[+−-]?\d+(?:[.,]\d+)?$/u.test(text.trim()) || /[=+−*\/^_∑∫∞√]|\\[a-z]+/iu.test(text));
+  return isFormula && !hasDelimiter ? <Formula value={text} inline /> : <MathText text={text} />;
+}
+
 export function Problem({ task }) {
   const lines = task.trim().replace(/\n```(?:latex|math|tex)?\s*\n([\s\S]+?)\n```\s*$/u, '\n\\[$1\\]').split(/\r?\n/u);
   const last = lines.at(-1).trim();

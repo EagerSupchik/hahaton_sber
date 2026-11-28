@@ -63,20 +63,23 @@ def radical_result_mismatch(task: str, text: str) -> bool:
     return stated != str(Fraction(numerator, 2 * center * denominator))
 
 
-def _grade_generated(client, exercise: Exercise, text: str) -> str:
-    verdict = client.complete_json(prompts.GRADE_COURSE, {
+def _grade_generated(client, exercise: Exercise, text: str, format: str) -> str:
+    context = {
         "task": exercise.task, "answer": exercise.answer, "criteria": exercise.criteria, "student": text,
-    })
+    }
+    if format == "short":
+        context["format"] = format
+    verdict = client.complete_json(prompts.GRADE_COURSE, context)
     status = verdict.get("status") if set(verdict) == {"status"} else None
     if not isinstance(status, str) or status not in {"verified", "insufficient_reasoning", "incorrect"}:
         raise ProviderFormatError("Некорректный вердикт проверочной. Попробуйте повторить отправку.")
-    return status
+    return "incorrect" if format == "short" and status == "insufficient_reasoning" else status
 
 
-def grade_submission(client, exercise: Exercise, text: str) -> str:
+def grade_submission(client, exercise: Exercise, text: str, *, format="explained") -> str:
     """Return a private status. Format/transport errors leave the submission retryable."""
     if exercise.generated:
-        return _grade_generated(client, exercise, text)
+        return _grade_generated(client, exercise, text, format)
     bare = canonical_result(text.rstrip(".!?"))
     explicit = bare or _numeric_conclusion(text)
     if explicit is not None and explicit != exercise.answer:

@@ -19,12 +19,15 @@ class Exercise:
     criteria: str
     title: str = ""
     generated: bool = False
+    options: tuple[str, ...] = ()
 
     def public(self) -> dict:
         result = {"exercise_id": self.exercise_id, "topic": self.topic,
                   "difficulty": self.difficulty, "task": self.task}
         if self.generated:
             result["title"] = self.title
+        if self.options:
+            result["options"] = self.options
         return result
 
 

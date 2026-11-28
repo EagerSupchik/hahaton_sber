@@ -1,25 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { createRequestId, request } from './api.js';
 import { MathText, Problem } from './MathContent.jsx';
 import { loadSolutionFiles, readSolutionFile, saveSolutionFile, solutionText, SOLUTION_TYPES } from './solution-files.js';
 import { SolutionAttachment } from './StudyPanels.jsx';
 import { MAX_TEXT, TOPICS } from './study.js';
-import { ErrorNotice, FolderGrid } from './WorkspacePanels.jsx';
+import { ErrorNotice } from './WorkspacePanels.jsx';
 import { Glyph } from './WorkspaceIcons.jsx';
 
 export const folderPath = id => `/api/workspace/folders/${encodeURIComponent(id)}`;
 const chatPath = id => `/api/workspace/chats/${encodeURIComponent(id)}`;
 
-export function FolderSidebar({ folder, tab, chatId, onBack, onChat, onNew, onChecks, onSubfolder, onOverview }) {
-  return <aside className="ws-folder-nav" aria-label={`Папка ${folder.name}`}>
-    <button type="button" className="ws-link ws-parent" onClick={onBack}><Glyph name="back" size={18} />{folder.parent_id ? 'Родительская папка' : 'Все папки'}</button>
-    <button type="button" className="ws-folder-label" onClick={onOverview} aria-current={tab === 'overview' ? 'page' : undefined}><span><Glyph name={folder.free ? 'chat' : 'folder'} /></span><strong>{folder.name}</strong></button>
-    <button type="button" className="ws-button ws-new-chat" onClick={onNew}><Glyph name="plus" />Новый чат</button>
+export function FolderSidebar({ folder, tab, chatId, onBack, onChat, onNew, onChecks, onOverview, creating }) {
+  return <aside className="ws-folder-nav" aria-label={`Тема ${folder.name}`}>
+    <button type="button" className="ws-link ws-parent" onClick={onBack}><Glyph name="back" size={18} />Все темы</button>
+    <button type="button" className="ws-folder-label" onClick={onOverview} aria-current={tab === 'overview' ? 'page' : undefined}><span><Glyph name={folder.free ? 'chat' : 'topics'} /></span><strong>{folder.name}</strong></button>
+    <button type="button" className="ws-button ws-new-chat" disabled={creating} onClick={onNew}><Glyph name="plus" />{creating ? 'Открываем…' : 'Новый чат'}</button>
     {!folder.free && <div className="ws-folder-tools">
       <button type="button" className="ws-link" onClick={onChecks} aria-current={tab === 'checks' ? 'page' : undefined}><Glyph name="tasks" />Проверочные работы</button>
-      <button type="button" className="ws-link" onClick={onSubfolder}><Glyph name="folders" />Новая подпапка</button>
     </div>}
-    <nav className="ws-chat-list" aria-label="Чаты папки"><h2>Чаты</h2>
+    <nav className="ws-chat-list" aria-label="Чаты темы"><h2>Чаты</h2>
       {folder.chats.length === 0 && <p>Пока нет чатов</p>}
       {folder.chats.map(chat => <button key={chat.id} type="button" className="ws-link" aria-current={chat.id === chatId && tab === 'chat' ? 'page' : undefined} onClick={() => onChat(chat.id)}>
         <Glyph name={chat.status === 'completed' ? 'check' : 'chat'} size={17} /><span>{chat.title}</span></button>)}
@@ -27,14 +26,12 @@ export function FolderSidebar({ folder, tab, chatId, onBack, onChat, onNew, onCh
   </aside>;
 }
 
-export function FolderOverview({ folder, children, onNew, onSubfolder, onOpen }) {
+export function FolderOverview({ folder, onNew, creating }) {
   return <div className="ws-content-inner ws-folder-overview">
-    <header className="ws-page-title"><div><h1>{folder.name}</h1><p>{folder.free ? 'Каждый чат начинается с чистого листа.' : folder.topic}</p></div></header>
-    {!folder.free && <>{folder.material && <details className="ws-material"><summary>Материалы папки</summary><p><MathText text={folder.material} /></p></details>}
-      <div className="ws-section-title"><h2>Подпапки</h2><button type="button" className="ws-button ws-secondary" onClick={onSubfolder}><Glyph name="plus" size={16} />Новая подпапка</button></div>
-      {children.length ? <FolderGrid folders={children} onOpen={onOpen} /> : <p className="ws-muted">Пока нет подпапок.</p>}</>}
+    <header className="ws-page-title"><div><h1>{folder.name}</h1>{folder.free ? <p>Каждый чат начинается с чистого листа.</p> : folder.name !== folder.topic && <p>{folder.topic}</p>}</div></header>
+    {folder.material && <details className="ws-material"><summary>Материалы темы</summary><p><MathText text={folder.material} /></p></details>}
     {folder.chats.length === 0 && <div className="ws-empty"><span className="ws-hero-icon"><Glyph name="chat" size={32} /></span><h2>Начни новый чат</h2>
-      <button type="button" className="ws-button" onClick={onNew}><Glyph name="plus" size={18} />Новый чат</button></div>}
+      <button type="button" className="ws-button" disabled={creating} onClick={onNew}><Glyph name="plus" size={18} />{creating ? 'Открываем…' : 'Новый чат'}</button></div>}
   </div>;
 }
 
@@ -69,13 +66,38 @@ export function NewFolderChat({ folder, onCreated }) {
   </div>;
 }
 
-export function FolderChat({ chatId, folderId, onUpdate, onReviewBack, onNew }) {
+export const assessmentFormats = {
+  choice: 'Тест', short: 'Ввести ответ', explained: 'Ответ с пояснениями',
+};
+
+function AssessmentOffer({ offer, busy, onDecide, onOpen }) {
+  const [format, setFormat] = useState(offer.format ?? 'explained');
+  if (offer.status === 'declined') return null;
+  if (offer.work_id) return <div className="ws-offer">
+    <Glyph name="tasks" /><div><strong>{offer.status === 'ready' ? 'Проверочная работа готова' : 'В этой теме уже есть проверочная'}</strong>
+      <button type="button" className="ws-link ws-inline" onClick={() => onOpen(offer.work_id)}>{offer.status === 'ready' ? 'Открыть проверочную' : 'Продолжить работу'}<Glyph name="right" size={16} /></button></div>
+  </div>;
+  const confirmed = offer.status === 'confirmed';
+  return <div className="ws-offer"><Glyph name="tasks" /><div>
+    <strong>Хочешь проверить, как освоил тему?</strong>
+    <fieldset className="ws-offer-formats" disabled={busy || confirmed}><legend>Формат работы</legend>
+      {Object.entries(assessmentFormats).map(([id, label]) => <label key={id}><input type="radio" name="assessment-format" value={id} checked={format === id} onChange={() => setFormat(id)} />{label}</label>)}
+    </fieldset>
+    <div className="ws-offer-actions">
+      {!confirmed && <button type="button" className="ws-button ws-secondary" disabled={busy} onClick={() => onDecide('declined')}>Не сейчас</button>}
+      <button type="button" className="ws-button" disabled={busy} onClick={() => onDecide(format)}>{busy ? 'Подождите…' : confirmed ? 'Продолжить создание' : 'Создать проверочную'}</button>
+    </div>
+  </div></div>;
+}
+
+export function FolderChat({ chatId, folder, onUpdate, onReviewBack, onNew }) {
   const [view, setView] = useState(null);
   const [draft, setDraft] = useState('');
   const [attachment, setAttachment] = useState(null);
   const [files, setFiles] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [changing, setChanging] = useState(false);
   const scroll = useRef(null);
   const input = useRef(null);
   const session = view?.session;
@@ -85,13 +107,13 @@ export function FolderChat({ chatId, folderId, onUpdate, onReviewBack, onNew }) 
     let active = true;
     request(chatPath(chatId)).then(value => {
       if (!active) return;
-      if (value.chat.folder_id !== folderId) { setError({ message: 'Чат не найден в этой папке.' }); return; }
+      if (value.chat.folder_id !== folder.id) { setError({ message: 'Чат не найден в этой теме.' }); return; }
       setView(value);
     }).catch(failure => { if (active) setError({ message: failure.message }); });
     loadSolutionFiles(chatId).then(items => { if (active) setFiles(Object.fromEntries(items.map(item => [item.index, item.file]))); }).catch(() => {});
     return () => { active = false; };
-  }, [chatId, folderId]);
-  useEffect(() => { if (scroll.current && session?.version > 0) scroll.current.scrollTop = scroll.current.scrollHeight; }, [session?.version, busy]);
+  }, [chatId, folder.id]);
+  useEffect(() => { if (scroll.current && session?.version > 0) scroll.current.scrollTop = scroll.current.scrollHeight; }, [session?.version, session?.assessment_offer?.status, busy]);
 
   async function attach(file) {
     if (!file || busy) return;
@@ -106,7 +128,7 @@ export function FolderChat({ chatId, folderId, onUpdate, onReviewBack, onNew }) 
       const updated = await request(`${chatPath(chatId)}/messages`, body);
       setView(previous => ({ ...previous, session: updated }));
       if (!body.hint) {
-        setDraft(''); setAttachment(null);
+        setDraft(''); setAttachment(null); setChanging(false);
         if (file) {
           const index = updated.messages.findLastIndex(message => message.role === 'user');
           setFiles(previous => ({ ...previous, [index]: file }));
@@ -115,7 +137,7 @@ export function FolderChat({ chatId, folderId, onUpdate, onReviewBack, onNew }) 
         }
       }
       latestRequest.current = null;
-      if (updated.status !== session.status) onUpdate();
+      if (updated.status !== session.status || updated.subtopic !== session.subtopic) onUpdate();
     } catch (failure) {
       if (failure.status === 409) {
         try {
@@ -127,46 +149,73 @@ export function FolderChat({ chatId, folderId, onUpdate, onReviewBack, onNew }) 
     } finally { setBusy(false); requestAnimationFrame(() => input.current?.focus()); }
   }
 
-  function submit(hint = false) {
+  function submit(hint = false, command) {
     if (busy || !session) return;
     try {
-      const text = hint ? 'Мне нужен вопрос проще' : solutionText(draft, attachment);
+      const text = command ?? (hint ? 'Мне нужен вопрос проще' : solutionText(draft, attachment));
       if (!text) return;
+      const change = changing && !command && !hint;
       const previous = latestRequest.current;
-      const body = previous && previous.text === text && previous.hint === hint && previous.expected_version === session.version ? previous :
-        { text, hint, expected_version: session.version, request_id: createRequestId() };
+      const body = previous && previous.text === text && previous.hint === hint && Boolean(previous.change_subtopic) === change && previous.expected_version === session.version ? previous :
+        { text, hint, ...(change ? { change_subtopic: true } : {}), expected_version: session.version, request_id: createRequestId() };
       latestRequest.current = body;
-      send(body, hint ? null : attachment?.file);
+      send(body, hint || command ? null : attachment?.file);
     } catch (failure) { setError({ message: failure.message }); }
+  }
+
+  async function decide(decision) {
+    const offer = session.assessment_offer;
+    if (busy || !offer) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await request(`${chatPath(chatId)}/assessment-offer`, { offer_id: offer.id, decision });
+      setView(previous => ({ ...previous, session: updated }));
+      onUpdate();
+    } catch (failure) {
+      try { setView(await request(chatPath(chatId))); } catch { /* Keep the open chat available for a retry. */ }
+      setError({ message: failure.message });
+    } finally { setBusy(false); }
   }
 
   if (!view) return <div className="ws-content-inner"><ErrorNotice error={error?.message} />{!error && <p role="status">Открываем чат…</p>}</div>;
   const reviewId = view.chat.review_key?.split(':')[0];
+  const thematic = !folder.free && !reviewId;
+  const choosing = changing || session.choosing_subtopic;
+  const tasks = new Map((session.tasks ?? (session.task ? [{ index: 0, task: session.task }] : [])).map(item => [item.index, item.task]));
+  const offer = session.assessment_offer;
   return <section className="ws-chat" aria-label="Учебный чат">
     <div className="ws-chat-scroll" ref={scroll}><div className="ws-content-inner ws-narrow">
       {reviewId && <button type="button" className="ws-link ws-inline" onClick={() => onReviewBack(reviewId)}><Glyph name="back" size={16} />К результату работы</button>}
-      <h1 className="ws-chat-title">{view.chat.title}</h1>
-      <Problem task={session.task} />
-      {reviewId && <div className="ws-review-answer"><strong>Ответ в проверочной</strong><p><MathText text={view.chat.review_text ?? ''} /></p></div>}
-      <div className="ws-messages" role="log" aria-live="polite">{session.messages.map((message, index) => <article key={index} className={`ws-message ${message.role === 'user' ? 'is-student' : 'is-tutor'}`}>
+      <h1 className="ws-chat-title">{session.subtopic || view.chat.title}</h1>
+      <div className="ws-messages" role="log" aria-live="polite">{session.messages.map((message, index) => <Fragment key={index}>
+        {tasks.has(index) && <Problem task={tasks.get(index)} />}
+        {index === 0 && reviewId && <div className="ws-review-answer"><strong>Ответ в проверочной</strong><p><MathText text={view.chat.review_text ?? ''} /></p></div>}
+        <article className={`ws-message ${message.role === 'user' ? 'is-student' : 'is-tutor'}`}>
         {message.role === 'assistant' && <span className="ws-avatar"><Glyph name="logo" size={17} /></span>}
         <div><small>{message.role === 'user' ? 'Ты' : 'Шаг'}</small><p><MathText text={message.content} /></p>{files[index] && <SolutionAttachment file={files[index]} />}</div>
-      </article>)}</div>
-      {busy && <p className="ws-muted" role="status">Готовим следующий вопрос…</p>}
+      </article></Fragment>)}</div>
+      {session.status === 'completed' && !choosing && thematic && <div className="ws-completed"><Glyph name="check" /><strong>Задача решена</strong></div>}
+      {offer && <AssessmentOffer key={`${offer.id}:${offer.status}`} offer={offer} busy={busy} onDecide={decide} onOpen={onReviewBack} />}
+      {busy && <p className="ws-muted" role="status">Подождите…</p>}
     </div></div>
     <div className="ws-dock"><div className="ws-content-inner ws-narrow">
       <ErrorNotice error={error?.message} retry={busy ? undefined : error?.retry} />
-      {session.status === 'completed' ? <div className="ws-completed"><Glyph name="check" /><strong>Задача решена</strong><button type="button" className="ws-button" onClick={onNew}>Новый чат</button></div> :
+      {session.status === 'completed' && !thematic ? <div className="ws-completed"><Glyph name="check" /><strong>Задача решена</strong><button type="button" className="ws-button" onClick={onNew}>Новый чат</button></div> :
         <form className="ws-composer" onSubmit={event => { event.preventDefault(); submit(); }}>
           {attachment && <div className="ws-composer-file"><SolutionAttachment file={attachment.file} compact onRemove={busy ? undefined : () => setAttachment(null)} />
             {!attachment.text && <p>Добавь текст решения, чтобы тьютор мог его проверить.</p>}</div>}
-          <textarea ref={input} aria-label="Твоё рассуждение" rows={2} maxLength={MAX_TEXT} value={draft} readOnly={busy} placeholder="Напиши, как ты рассуждаешь…"
+          <textarea ref={input} aria-label={choosing ? 'Подтема' : 'Твоё рассуждение'} rows={2} maxLength={MAX_TEXT} value={draft} readOnly={busy}
+            placeholder={choosing ? 'Например, пределы при x → ∞' : session.status === 'completed' ? 'Можно попросить следующую задачу или сменить подтему…' : 'Напиши, как ты рассуждаешь…'}
             onChange={event => { setDraft(event.target.value); setError(null); }} onPaste={event => {
               const file = [...event.clipboardData.files].find(item => item.type.startsWith('image/'));
               if (file && !busy) { event.preventDefault(); attach(file); }
             }} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); } }} />
-          <div className="ws-compose-actions"><label className="ws-file"><Glyph name="attach" size={18} /><span>Прикрепить файл</span><input type="file" aria-label="Прикрепить решение" accept={SOLUTION_TYPES} disabled={busy} onChange={event => { attach(event.target.files[0]); event.target.value = ''; }} /></label>
-            <button type="button" className="ws-link ws-inline" disabled={busy} onClick={() => submit(true)}>Вопрос проще</button>
+          <div className="ws-compose-actions"><label className="ws-composer-tool ws-file" title="Прикрепить файл"><Glyph name="plus" size={18} /><input type="file" aria-label="Прикрепить файл" accept={SOLUTION_TYPES} disabled={busy} onChange={event => { attach(event.target.files[0]); event.target.value = ''; }} /></label>
+            <button type="button" className="ws-composer-tool" aria-label="Вопрос проще" title="Вопрос проще" disabled={busy || choosing || session.status === 'completed'} onClick={() => submit(true)}><Glyph name="question" size={18} /></button>
+            {thematic && Boolean(session.task) && !session.choosing_subtopic && <button type="button" className="ws-composer-tool ws-composer-switch" aria-pressed={changing} disabled={busy} onClick={() => {
+              setChanging(value => !value); input.current?.focus();
+            }}><Glyph name="swap" size={17} />{changing ? 'Отменить смену' : 'Сменить подтему'}</button>}
+            {thematic && session.status === 'completed' && !choosing && <button type="button" className="ws-composer-tool ws-composer-switch" disabled={busy} onClick={() => submit(false, 'Следующая задача')}>Следующая задача</button>}
             <button type="submit" className="ws-button ws-send" aria-label="Отправить" disabled={busy || !(draft.trim() || attachment?.text)}><Glyph name="send" /></button></div>
         </form>}
     </div></div>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRequestId, request } from './api.js';
-import { folderPath } from './FolderStudy.jsx';
-import { MathText, Problem } from './MathContent.jsx';
+import { assessmentFormats, folderPath } from './FolderStudy.jsx';
+import { AnswerText, Problem } from './MathContent.jsx';
 import { MAX_TEXT } from './study.js';
 import { ErrorNotice } from './WorkspacePanels.jsx';
 import { Glyph } from './WorkspaceIcons.jsx';
@@ -29,7 +29,6 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(null);
   const busyRef = useRef(false);
-  const startId = useRef(null);
   const mounted = useRef(false);
 
   function show(updated) {
@@ -44,10 +43,9 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
     if (!accept()) return;
     setHistory(all);
     const existing = requestedId ? all.find(item => item.assessment_id === requestedId) : all.find(item => item.status === 'active');
-    if (requestedId && !existing) throw new Error('Проверочная больше не доступна в этой папке.');
-    startId.current ??= createRequestId();
-    const updated = existing ?? await request(endpoint, { request_id: startId.current });
-    if (accept()) show(updated);
+    if (requestedId && !existing) throw new Error('Проверочная больше недоступна в этой теме.');
+    if (existing) show(existing);
+    else { setWork(null); setDraft({ text: '' }); }
   }
 
   useEffect(() => {
@@ -97,13 +95,21 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
   return <div className="ws-content-inner ws-narrow ws-checks">
     <header className="ws-page-title"><div><h1>Проверочные работы</h1><p>{folder.topic}</p></div></header>
     <ErrorNotice error={error?.message} retry={busy ? undefined : error?.retry} />
-    {busy && !work && <div className="ws-load" role="status"><span className="ws-spinner" />{requestedId ? 'Открываем результат…' : 'Готовим проверочную по теме…'}</div>}
+    {busy && !work && <div className="ws-load" role="status"><span className="ws-spinner" />Загружаем работы…</div>}
+    {!busy && !error && history.length === 0 && <div className="ws-empty">
+      <span className="ws-hero-icon"><Glyph name="tasks" size={30} /></span><h2>Пока здесь пусто</h2>
+      <p>Решай задачи в чате по этой теме. Когда освоишь материал, тьютор предложит проверочную.</p>
+    </div>}
     {work?.status === 'active' && <>
-      <div className="ws-check-summary"><span className="ws-avatar"><Glyph name="tasks" /></span><div><strong>{score(work)}</strong><p>Ответ с обоснованием</p></div>
+      <div className="ws-check-summary"><span className="ws-avatar"><Glyph name="tasks" /></span><div><strong>{score(work)}</strong><p>{assessmentFormats[work.format ?? 'explained']}</p></div>
         <progress aria-label="Выполнено заданий" max={work.question_count} value={work.question_index - 1} /></div>
       <form onSubmit={submit} className="ws-check-sheet">
         <Problem task={work.exercise.task} />
-        <label>Твоё решение<textarea rows={6} maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label>
+        {work.format === 'choice' ? <fieldset className="ws-check-options" disabled={busy}><legend>Выбери ответ</legend>
+          {work.exercise.options?.map((option, index) => <label key={option}><input name="answer" type="radio" value={index} checked={draft.text === String(index)}
+            onChange={() => changeDraft({ text: String(index) })} /><AnswerText text={option} /></label>)}</fieldset> :
+          work.format === 'short' ? <label>Ответ<input maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label> :
+          <label>Твоё решение<textarea rows={6} maxLength={MAX_TEXT} readOnly={busy} value={draft.text} onChange={event => changeDraft({ text: event.target.value })} /></label>}
         {work.notice && <p className="ws-muted" role="status">{work.notice}</p>}
         <button className="ws-button" type="submit" disabled={busy || !draft.text.trim()}>{busy ? 'Проверяем…' : 'Сдать ответ'}</button>
       </form>
@@ -111,7 +117,7 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
     {work?.status === 'completed' && <>
       <div className="ws-check-summary ws-check-result"><span className="ws-avatar"><Glyph name="check" /></span><div><strong>Работа завершена</strong><p>{work.result.recommendation}</p></div><b>{score(work)}</b></div>
       {work.result.reviews.length > 0 && <div className="ws-review-list"><h2>Что разобрать</h2>{work.result.reviews.map(item => <article key={item.exercise.exercise_id}>
-        <Problem task={item.exercise.task} /><p className="ws-muted">{item.status === 'incorrect' ? 'Неверный вывод' : 'Недостаточно обоснования'}</p><p><MathText text={item.submission} /></p>
+        <Problem task={item.exercise.task} /><p className="ws-muted">{item.status === 'incorrect' ? 'Неверный ответ' : 'Недостаточно обоснования'}</p><p><AnswerText text={item.submission} /></p>
         <button type="button" className="ws-button ws-secondary" disabled={busy} onClick={() => run(async () => {
           const session = await request(`${endpoint}/${work.assessment_id}/review`, { exercise_id: item.exercise.exercise_id });
           if (mounted.current) onReview(session.id);
@@ -119,7 +125,7 @@ export function FolderChecks({ folder, requestedId, onReview, onStats }) {
       </article>)}</div>}
     </>}
     {history.length > 0 && <section className="ws-check-history"><h2>История работ</h2>{history.map(item => <button key={item.assessment_id} type="button" className="ws-history-item" aria-current={work?.assessment_id === item.assessment_id ? 'page' : undefined} disabled={busy} onClick={() => show(item)}>
-      <Glyph name={item.status === 'completed' ? 'check' : 'clock'} /><span>{item.status === 'completed' ? new Date(item.result.submitted_at).toLocaleDateString('ru-RU') : 'Текущая проверочная'}</span><strong>{score(item)}</strong><Glyph name="right" size={16} />
+      <Glyph name={item.status === 'completed' ? 'check' : 'clock'} /><span>{item.status === 'completed' ? new Date(item.result.submitted_at).toLocaleDateString('ru-RU') : 'Текущая проверочная'}<small>{assessmentFormats[item.format ?? 'explained']}</small></span><strong>{score(item)}</strong><Glyph name="right" size={16} />
     </button>)}</section>}
   </div>;
 }

@@ -3,12 +3,12 @@
 ## Agreed product direction
 
 - Web UI only. Use the course navigation, restrained typography, and profile-specific palettes. Keep explanatory labels in the UI only where they help the learner act.
-- Russian interface. The folder library opens first. Keep the tutor inside the shared platform layout.
+- Russian interface. The topic library opens first. Keep the tutor inside the shared platform layout. Show only the dashboard, topics, assessments, and free chat in the main sidebar. The menu button collapses that sidebar on desktop and opens it on mobile.
 - No answers, solution formulas, definitions, or hidden model assessments in tutor messages.
 - Frontend owner: Илья. This checkout is the website. The team coordinates the .NET desktop client, Telegram client, and model work separately.
-- Free chats use only their own conversation. Thematic folders scope shared context, materials, and assessment history. The public UI does not label the tutoring method or show demo exercises.
-- Keep account, folder, progress, and assessment data authoritative on the backend. Use SVG interface icons and consistent mathematical rendering across chat and assessment views.
-- Present the problem in the chat as a plain instruction followed by a large, centered formula. Keep the exercise free of cards and borders. The composer supports solution attachments.
+- Free chats use only their own conversation. Topics share relevant context for the same account and own their assessment history. Topics have no subfolders in the UI. Opening the assessments tab lists saved work. Create assessments only after a tutor offer and learner confirmation.
+- Keep account, topic, progress, and assessment data authoritative on the backend. Use SVG interface icons and consistent mathematical rendering across chat and assessment views.
+- Present the problem in the chat as a plain instruction followed by a large, centered formula. Keep the exercise free of cards and borders. The composer supports solution attachments and uses equal-size attach and hint controls. For topic chats, ask what to practise first and allow changing the subtopic in the composer.
 - Keep the API contract in ../docs/API.md stable. Coordinate model and API changes with Павел using INTEGRATION.md.
 
 Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.

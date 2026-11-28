@@ -11,6 +11,7 @@ from app import prompts
 from app.assessment_grading import radical_result_mismatch
 from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
+from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
 from app.pedagogy import (
     asks_for_answer, is_generic_question, prepare_question, question_focus_key,
@@ -48,8 +49,9 @@ class TutorService:
         self._locks = [threading.Lock() for _ in range(64)]
 
     def create(self, *, scenario_id: str | None = None, task: str | None = None,
-               difficulty: int = 2, workspace: dict | None = None, _session_id: str | None = None) -> dict:
-        if bool(scenario_id) == bool(task):
+               difficulty: int = 2, workspace: dict | None = None, _session_id: str | None = None,
+               opening_question: str = "") -> dict:
+        if not opening_question and bool(scenario_id) == bool(task):
             raise ValueError("Укажите либо scenario_id, либо собственную задачу")
         if type(difficulty) is not int or not 1 <= difficulty <= 3:
             raise ValueError("Неверная сложность задания")
@@ -58,13 +60,18 @@ class TutorService:
             if scenario is None:
                 raise ValueError("Неизвестный сценарий")
             task = scenario["task"]
-        if not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
+        if opening_question and workspace is not None and not task and not scenario_id:
+            task = ""
+        elif not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
-        first = safe_fallback(task, [])
+        first = opening_question or safe_fallback(task, [])
+        if workspace and workspace.get("review_key"):
+            first = "На каком шаге твоё рассуждение привело к ответу из проверочной?"
         session = Session(id=_session_id or str(uuid4()), task=task.strip(), scenario_id=scenario_id,
                           difficulty=difficulty,
                           messages=[Message("assistant", first)], last_question=first,
-                          learning_plan=make_plan(task), hint_count=0)
+                          learning_plan=make_plan(task) if task else None, hint_count=0,
+                          choosing_subtopic=bool(opening_question))
         if workspace is None:
             self.store.create(session)
         else:
@@ -130,14 +137,17 @@ class TutorService:
         return safe_fallback(context["task"], context["recent_questions"], context["student"], hint=context["hint"])
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False,
-              study_context: dict | None = None) -> dict:
+              study_context: dict | None = None, change_subtopic: bool = False, practice=None) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError("Сообщение должно содержать от 1 до 4000 символов")
         if not isinstance(request_id, str) or not 8 <= len(request_id) <= 100:
             raise ValueError("Нужен уникальный request_id длиной от 8 до 100 символов")
-        if type(expected_version) is not int or expected_version < 0 or type(hint) is not bool:
+        if type(expected_version) is not int or expected_version < 0 or type(hint) is not bool or type(change_subtopic) is not bool:
             raise ValueError("Некорректная версия занятия или hint")
-        fingerprint = hashlib.sha256(json.dumps([text, hint, expected_version], ensure_ascii=False).encode()).hexdigest()
+        arguments = [text, hint, expected_version]
+        if change_subtopic:
+            arguments.append(change_subtopic)
+        fingerprint = hashlib.sha256(json.dumps(arguments, ensure_ascii=False).encode()).hexdigest()
         with self._locks[hash(session_id) % len(self._locks)]:
             previous = self.store.receipt(session_id, request_id, fingerprint)
             if previous is not None:
@@ -145,6 +155,20 @@ class TutorService:
             session = self.store.get(session_id)
             if session.version != expected_version:
                 raise Conflict("Обновите занятие: версия сообщения устарела")
+            if practice is not None and not hint:
+                action = practice(session, text, change_subtopic)
+                if action is not None:
+                    if action == "clarify":
+                        session.choosing_subtopic = True
+                        question = "Какую подтему хочешь разобрать дальше?"
+                        session.messages.extend([Message("user", text), Message("assistant", question)])
+                    else:
+                        task, subtopic, difficulty = action
+                        self._change_exercise(session, task, subtopic, difficulty, text)
+                    session.version += 1
+                    response = session.public()
+                    self.store.save_turn(session, expected_version, request_id, fingerprint, response)
+                    return response
             if session.status != "active":
                 raise Conflict("Занятие завершено; начните новое")
             if session.turn_count >= 100:
@@ -228,4 +252,24 @@ class TutorService:
             # Any provider failure before this point leaves the stored turn unchanged.
             self.store.save_turn(session, expected_version, request_id, fingerprint, response)
             return response
+
+    @staticmethod
+    def _change_exercise(session, task, subtopic, difficulty, text):
+        if len(session.previous_exercises) >= 40:
+            raise Conflict("В этом чате уже 40 заданий. Откройте новый чат по теме.")
+        evidence = asdict(ExerciseEvidence.from_session(session)) if session.task else None
+        session.previous_exercises.append({
+            "task": session.task, "task_after": session.task_after, "subtopic": session.subtopic,
+            "messages": [asdict(message) for message in session.messages], "evidence": evidence,
+            "mistakes": session.mistakes[-4:], "difficulty": session.difficulty,
+        })
+        first = safe_fallback(task, [])
+        session.task, session.subtopic, session.difficulty = task, subtopic, difficulty
+        session.status, session.turn_count, session.hint_count = "active", 0, 0
+        session.learning_plan, session.last_question = make_plan(task), first
+        session.completed_steps, session.mistakes = [], []
+        session.scaffold_origin, session.scaffold_depth = "", 0
+        session.exercise_number += 1
+        session.choosing_subtopic, session.task_after = False, 1
+        session.messages = [Message("user", text), Message("assistant", first)]
 

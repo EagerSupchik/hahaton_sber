@@ -259,7 +259,7 @@ class HandlerTests(unittest.TestCase):
         status, folder = self.request("POST", "/api/workspace/folders", data, headers)
         self.assertEqual(status, 201)
         data["parent_id"] = folder["id"]
-        self.assertEqual(self.request("POST", "/api/workspace/folders", data, headers)[1]["parent_id"], folder["id"])
+        self.assertEqual(self.request("POST", "/api/workspace/folders", data, headers)[0], 400)
         status, session = self.request("POST", free + "/chats", {"task": "Найди производную функции x²"}, headers)
         self.assertEqual(status, 201)
         chat = "/api/workspace/chats/" + session["id"]
@@ -318,8 +318,10 @@ class HandlerTests(unittest.TestCase):
             self.assertEqual((status, simplified["version"], simplified["difficulty"]), (200, 2, 1))
             self.assertIsNone(model.last_context)
 
-        status, work = self.request("POST", base + "/assessments", {"request_id": str(uuid4())}, headers)
-        self.assertEqual(status, 201)
+        self.assertEqual(self.request("GET", base + "/assessments", headers=headers), (200, []))
+        self.assertEqual(self.request("POST", base + "/assessments", {"request_id": str(uuid4())}, headers)[0], 404)
+        work = self.assessments.start_generated(f'account:{folder["account_id"]}:{folder["id"]}',
+                                                 topic="derivatives", difficulty=1, request_id=str(uuid4()))
         work_url = base + "/assessments/" + work["assessment_id"]
         for index in range(2):
             status, work = self.request("POST", work_url + "/submissions", {"text": "Мой ответ неверный",
@@ -331,6 +333,114 @@ class HandlerTests(unittest.TestCase):
         status, first = self.request("POST", work_url + "/review", review_body, headers)
         self.assertEqual(status, 201)
         self.assertEqual(self.request("POST", work_url + "/review", review_body, headers)[1]["id"], first["id"])
+
+    def test_thematic_practice_personalizes_check_only_after_consent(self):
+        class Model(GenerationModel):
+            generation = []
+            next_number = 0
+
+            def complete_json(self, system, context):
+                if system in {prompts.GENERATE_COURSE, prompts.GENERATE_CHOICES}:
+                    self.generation.append(context)
+                    items = super().complete_json(prompts.GENERATE_COURSE, context)["items"]
+                    for item in items:
+                        self.next_number += 1
+                        item["formula"] = f"f(x) = x² + {self.next_number}x"
+                        item["answer"] = f"2x + {self.next_number}"
+                        if system == prompts.GENERATE_CHOICES:
+                            item["options"] = [f"x + {self.next_number}", item["answer"], "2x", "0"]
+                    return {"items": items}
+                if system == prompts.ASSESS:
+                    return {"quality": "correct", "misconception": "", "demonstrated_step": "Применено правило суммы",
+                            "is_final": True, "reasoning_valid": True,
+                            "conclusion_quote": "моя производная равна", "reasoning_quote": "дифференцирую каждое слагаемое отдельно"}
+                if system == prompts.VERIFY_COMPLETION:
+                    return {"confirmed": True}
+                if system == prompts.GRADE_COURSE and context.get("format") == "short":
+                    return {"status": "verified" if context["student"] == context["answer"] else "incorrect"}
+                return super().complete_json(system, context)
+
+        model = Model()
+        self.start_workspace(model)
+        _, headers = self.workspace_account()
+        _, other = self.workspace_account("another@example.test")
+        _, folder = self.request("POST", "/api/workspace/folders", {"name": "Производные", "topic": "Производные",
+                                  "catalog_topic": "derivatives"}, headers)
+        base = f'/api/workspace/folders/{folder["id"]}'
+        status, session = self.request("POST", base + "/chats", {}, headers)
+        chat = f'/api/workspace/chats/{session["id"]}'
+        self.assertEqual((status, session["task"], session["choosing_subtopic"]), (201, "", True))
+        self.assertIn("Что конкретно", session["messages"][0]["content"])
+        self.assertEqual(model.generation, [])
+        self.assertEqual(self.request("GET", base + "/assessments", headers=headers), (200, []))
+
+        def send(text, **options):
+            nonlocal session
+            data = {"text": text, "request_id": str(uuid4()), "expected_version": session["version"], **options}
+            code, session = self.request("POST", chat + "/messages", data, headers)
+            self.assertEqual(code, 200, session)
+            self.assertEqual((code, session), self.request("POST", chat + "/messages", data, headers))
+
+        send("Правило суммы")
+        self.assertEqual(session["subtopic"], "Правило суммы")
+        self.assertEqual(session["tasks"][0]["index"], 2)
+        send("Применяю правило суммы, дифференцирую каждое слагаемое отдельно, моя производная равна 2x + 1.")
+        self.assertEqual((session["status"], session["assessment_offer"]), ("completed", None))
+        send("Давай теперь производную произведения")
+        self.assertEqual(session["subtopic"], "производную произведения")
+        self.assertEqual(model.generation[-1]["study_context"]["progress"]["confirmed_exercises"], 1)
+        self.assertEqual(len(session["tasks"]), 2)
+        send("По правилу суммы дифференцирую каждое слагаемое отдельно, моя производная равна 2x + 2.")
+        declined = {"offer_id": session["assessment_offer"]["id"], "decision": "declined"}
+        url = chat + "/assessment-offer"
+        self.assertEqual(self.request("POST", url, declined, other)[0], 404)
+        self.assertEqual(self.request("POST", url, declined, headers)[1]["assessment_offer"]["status"], "declined")
+        self.assertEqual(self.request("GET", base + "/assessments", headers=headers), (200, []))
+
+        send("Правило цепочки", change_subtopic=True)
+        send("По правилу суммы дифференцирую каждое слагаемое отдельно, моя производная равна 2x + 3.")
+        decision = {"offer_id": session["assessment_offer"]["id"], "decision": "choice"}
+        status, confirmed = self.request("POST", url, decision, headers)
+        self.assertEqual((status, confirmed["assessment_offer"]["status"]), (200, "ready"))
+        self.assertEqual(self.request("POST", url, decision, headers), (status, confirmed))
+        self.assertEqual(self.request("GET", chat, headers=headers)[1]["session"], confirmed)
+        self.assertEqual(len(model.generation), 4)
+        self.assertEqual(model.generation[-1]["study_context"]["subtopic"], "Правило цепочки")
+        self.assertGreaterEqual(model.generation[-1]["difficulty"], 2)
+        self.assertGreater(len(model.generation[-1]["study_context"]["previous_chats"]), 1)
+        _, (work,) = self.request("GET", base + "/assessments", headers=headers)
+        self.assertEqual(work["format"], "choice")
+        self.assertEqual(len(work["exercise"]["options"]), 4)
+        self.assertNotIn("answer", work["exercise"])
+        work_url = base + "/assessments/" + work["assessment_id"]
+        for index, choice in enumerate(("1", "0")):
+            status, work = self.request("POST", work_url + "/submissions", {"text": choice,
+                "request_id": str(uuid4()), "expected_version": index, "exercise_id": work["exercise"]["exercise_id"]}, headers)
+            self.assertEqual(status, 200)
+        self.assertEqual(work["result"]["score"], 1)
+        self.assertIn("x + ", work["result"]["reviews"][0]["submission"])
+        dashboard = self.request("GET", "/api/workspace/dashboard", headers=headers)[1]
+        self.assertEqual((dashboard["activity"][0]["turns"], dashboard["activity"][0]["works"]), (6, 1))
+        self.assertEqual(self.request("GET", "/api/workspace/dashboard", headers=other)[1]["activity"], [])
+
+        send("Следующая задача")
+        send("По правилу суммы дифференцирую каждое слагаемое отдельно, моя производная равна 2x + 6.")
+        decision = {"offer_id": session["assessment_offer"]["id"], "decision": "short"}
+        model.reject_batch = True
+        self.assertEqual(self.request("POST", url, decision, headers)[0], 503)
+        self.assertEqual(self.request("GET", chat, headers=headers)[1]["session"]["assessment_offer"]["status"], "confirmed")
+        model.reject_batch = False
+        status, confirmed = self.request("POST", url, decision, headers)
+        self.assertEqual((status, confirmed["assessment_offer"]["status"]), (200, "ready"))
+        work_url = base + "/assessments/" + confirmed["assessment_offer"]["work_id"]
+        _, work = self.request("GET", work_url, headers=headers)
+        self.assertEqual(work["format"], "short")
+        self.assertNotIn("options", work["exercise"])
+        for index, suffix in enumerate((11, 12)):
+            status, work = self.request("POST", work_url + "/submissions", {"text": f"2x + {suffix}",
+                "request_id": str(uuid4()), "expected_version": index, "exercise_id": work["exercise"]["exercise_id"]}, headers)
+            self.assertEqual(status, 200)
+        self.assertEqual(work["result"]["score"], 2)
 
 
 if __name__ == "__main__":
