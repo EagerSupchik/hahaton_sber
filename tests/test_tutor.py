@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app import prompts
 from app.gigachat import ProviderError, ProviderFormatError
+from app.models import Assessment, _citation_present
 from app.pedagogy import asks_for_answer, question_is_structurally_safe, question_structure_rejection
 from app.service import TutorService
 from app.store import Conflict, Store
@@ -339,6 +340,80 @@ class TutorTests(unittest.TestCase):
         ]
         self.assertEqual(self.send(f"{reasoning} {correct}")["status"], "completed")
         self.assertEqual(self.model.calls[-1][0], prompts.VERIFY_COMPLETION)
+
+    def test_citation_accepts_typography_and_terminal_sentence_punctuation(self):
+        student = (
+            "Числитель равен (x−5)(x+5).\nПри x≠5 сокращаю x−5, "
+            "поэтому предел непрерывного x+5 при x→5 равен десяти."
+        )
+        self.model.responses = [
+            assessment(quality="correct", reasoning_valid=True,
+                       reasoning_quote="„Числитель равен (x−5)(x+5). При x≠5 сокращаю x−5.“",
+                       conclusion_quote="предел непрерывного x+5 при x→5\u00a0равен десяти"),
+            {"confirmed": True},
+        ]
+        self.assertEqual(self.send(student)["status"], "completed")
+        self.assertEqual(self.model.calls[-1][1]["student_history"], [student])
+        self.assertTrue(_citation_present('Берём "сопряжённое" выражение;', 'Берём «сопряжённое»\nвыражение.'))
+
+    def test_citation_rejects_changes_to_mathematical_evidence(self):
+        cases = [
+            ("предел равен 1/2.", "предел равен −1/2."),
+            ("1/2.", "−1/2."),
+            ("1/2.", "11/2."),
+            ("1/2.", "1/2+3."),
+            ("2.", "2!"),
+            ("f.", "f′"),
+            ("x.", "x²"),
+            ("15.", "1,5."),
+            ("15.", "1 5."),
+            ("Сокращаю x+5.", "Сокращаю x−5."),
+            ("сокращаю на x.", "Я не сокращаю на x."),
+            ("После сокращения подставляю ноль.", "После подстановки нуля сокращаю."),
+            ("При x≠0 подставляю ноль.", "При x=0, подставляю ноль."),
+            ("Сокращаю x при x≠0.", "Сокращаю x, но не доказал это при x≠0."),
+        ]
+        for quote, source in cases:
+            with self.subTest(quote=quote, source=source):
+                self.assertFalse(_citation_present(quote, source))
+
+    def test_confident_assess_cannot_route_a_changed_sign_through_explicit_conclusion(self):
+        reasoning = "Поскольку выражение непрерывно, подставляю предельное значение."
+        self.model_turn(assessment(
+            quality="correct", reasoning_valid=True,
+            conclusion_quote="Предел равен 1/2.", reasoning_quote=reasoning,
+        ))
+        self.assertEqual(self.send(f"{reasoning} Предел равен −1/2.")["status"], "active")
+        self.assertNotIn(prompts.VERIFY_COMPLETION, [role for role, _ in self.model.calls])
+
+    def test_reasoning_quote_cannot_join_separate_student_messages(self):
+        conclusion = "Предел равен 1/2."
+        evaluation = Assessment.parse(assessment(
+            quality="correct", reasoning_valid=True, conclusion_quote=conclusion,
+            reasoning_quote="Сокращаю общий множитель только при ненулевом x.",
+        ))
+        self.assertFalse(evaluation.should_verify(
+            conclusion, ["Сокращаю общий множитель", "только при ненулевом x.", conclusion],
+        ))
+
+    def test_guessed_result_is_not_evidence_for_completion(self):
+        text = "Предел равен 1/2."
+        self.model_turn(assessment(quality="correct", reasoning_valid=True, conclusion_quote=text))
+        self.assertEqual(self.send(text)["status"], "active")
+        self.assertNotIn(prompts.VERIFY_COMPLETION, [role for role, _ in self.model.calls])
+
+    def test_correct_result_with_invalid_reasoning_is_rejected_by_examiner(self):
+        reasoning = "Сокращаю слагаемое x в числителе и знаменателе."
+        conclusion = "Предел равен 1/2."
+        self.model.responses = [
+            assessment(quality="correct", reasoning_valid=True,
+                       conclusion_quote=conclusion, reasoning_quote=reasoning),
+            {"confirmed": False},
+            {"question": "Почему твоё преобразование сохраняет значение дроби?"},
+            {"safe": True, "reason": "ok"},
+        ]
+        self.assertEqual(self.send(f"{reasoning} {conclusion}")["status"], "active")
+        self.assertEqual(self.model.calls[1][0], prompts.VERIFY_COMPLETION)
 
     def test_provider_outage_rolls_back_entire_turn(self):
         self.model.responses = [assessment(quality="incorrect", misconception="Ошибка"), ProviderError("offline")]
