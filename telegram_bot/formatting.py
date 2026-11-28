@@ -4,7 +4,7 @@ import re
 
 from app.scenarios import SCENARIOS
 from telegram_bot.generation import LIMIT_INSTRUCTION, find_exercise
-from telegram_bot.topics import EXAMPLE_HEADING, EXPLANATION_HEADING, PRACTICE_HEADING
+from telegram_bot.topics import CORRECT, EXAMPLE_HEADING, INCORRECT, PRACTICE_HEADING
 
 
 LIMITS = {
@@ -22,17 +22,61 @@ _SYMBOLS = {"cdot": "·", "times": "×", "div": "÷", "to": "→", "infty": "∞
             "left": "", "right": "", "quad": "  ", "qquad": "    "}
 _SUPER = str.maketrans("0123456789+-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻")
 _SUB = str.maketrans("0123456789+-", "₀₁₂₃₄₅₆₇₈₉₊₋")
-_EXPLANATION_TOKENS = re.compile(
-    r"\$\$(?P<block>.*?)\$\$|\\\[(?P<display>.*?)\\\]"
-    r"|\$(?P<inline>[^$\n]+)\$|\\\((?P<parenthesized>.*?)\\\)"
-    r"|\*\*(?P<bold>[^*\n]+)\*\*", re.DOTALL,
-)
-# Incorrect JSON escaping can turn the opening characters of a LaTeX command into a control character.
-_BROKEN_TEX = re.compile(r"\x0crac|\x09imes|\x09o(?![A-Za-z])|\x0dight|\x0ceft|\x08egin")
-_TEX_REPAIRS = {"\frac": r"\frac", "\times": r"\times", "\to": r"\to", "\right": r"\right",
-                "\feft": r"\left", "\begin": r"\begin"}
-_BARE_TEX = re.compile(r"(?<![A-Za-z\\])(?:frac|rac|times|imes|sum|lim|sqrt|infty|left|right)(?![A-Za-z])")
 _TEX_FRACTION = re.compile(r"\\(?:d?frac|tfrac)\s*")
+_TEXT_SUM = re.compile(r"[Σ∑]\s*\[\s*([A-Za-z]\s*=\s*[-−]?\d+)\s*(?:to|до|\.{2,3}|…|→)\s*([-−]?\d+|∞)\s*\]\s*", re.I)
+_INDEXED_LIMIT = re.compile(r"\blim\[\s*([A-Za-z]\s*→\s*(?:[-−]?\d+|∞))\s*\]")
+_TEXT_INDEX = re.compile(r"([_^])\{([A-Za-z0-9+−-]+)\}")
+_TEXT_MATH_SYMBOLS = str.maketrans({"∞": r"\infty ", "∫": r"\int ", "−": "-", "*": r"\cdot ",
+                                   "·": r"\cdot ", "×": r"\times ", "→": r"\to ", "≤": r"\leq ", "≥": r"\geq "})
+_TEXT_SUPER = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+
+
+def _text_latex(formula):
+    """Render unambiguous text formulas without changing the saved exercise."""
+    series = _TEXT_SUM.match(formula)
+    expression = formula[series.end():] if series else formula
+    limit = _INDEXED_LIMIT.search(expression)
+    expression = _INDEXED_LIMIT.sub("lim", expression)
+    expression = _TEXT_INDEX.sub(r"\1(\2)", expression)
+    if not expression or not re.fullmatch(r"[A-Za-z0-9\s()+*/^_=.!,'|∞∫−·×→≤≥⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻-]+", expression):
+        return None
+    if re.search(r"(?<![A-Za-z])(?!(?:d[A-Za-z]|sin|cos|tan|exp|ln|log|lim)\b)[A-Za-z]{2,}", expression):
+        return None
+    if expression.count("|") % 2 or "||" in expression:
+        return None
+    depth = 0
+    enclosed = expression.startswith("(")
+    for i, symbol in enumerate(expression):
+        depth += (symbol == "(") - (symbol == ")")
+        if depth < 0:
+            return None
+        if depth == 0 and i < len(expression) - 1:
+            enclosed = False
+    if depth:
+        return None
+    if series and enclosed:
+        expression = expression[1:-1].strip()
+    expression = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+", lambda m: "^{" + m[0].translate(_TEXT_SUPER) + "}", expression)
+    expression = re.sub(r"([_^])\(([^()]+)\)", r"\1{\2}", expression)
+    expression = re.sub(r"([_^])([+−-]\d+|\d{2,})\b", r"\1{\2}", expression)
+    expression = re.sub(r"\b(sin|cos|tan|exp|ln|log)\b", r"\\\1", expression)
+    expression = expression.translate(_TEXT_MATH_SYMBOLS)
+    if limit:
+        limit_index = limit[1].translate(_TEXT_MATH_SYMBOLS).strip()
+        expression = re.sub(r"\blim\b", lambda _: rf"\lim_{{{limit_index}}}", expression, count=1)
+    if "|" in expression:
+        expression = re.sub(r"\|([^|]+)\|", r"\\left|\1\\right|", expression)
+    if series:
+        lower, upper = series.groups()
+        # Only promote a quotient when a single positive power or atom forms the entire denominator.
+        if expression.count("/") == 1:
+            numerator, denominator = map(str.strip, expression.split("/"))
+            product = re.sub(r"\([^()]*\)|\{[^{}]*\}", "x", numerator)
+            if (numerator and not re.search(r"[()+\-=]", product)
+                    and re.fullmatch(r"(?:[0-9]+(?:[.,][0-9]+)?|[A-Za-z])(?:\^(?:[A-Za-z0-9]|\{[A-Za-z0-9]+\}))?", denominator)):
+                expression = rf"\frac{{{numerator}}}{{{denominator}}}"
+        return rf"\sum_{{{lower.translate(_TEXT_MATH_SYMBOLS)}}}^{{{upper.translate(_TEXT_MATH_SYMBOLS).strip()}}} {expression}"
+    return expression
 
 
 def _argument(text, start):
@@ -106,9 +150,37 @@ def _render_rows(rows, kind):
 
 
 def _render_text_matrix(match):
-    rows = [tuple(cell.strip().replace("-", "−") for cell in row.split(","))
-            for row in re.findall(r"\[([^\[\]]+)\]", match[1])]
-    return "\n" + _render_rows(rows, "bmatrix")
+    return "\n" + _render_rows(_text_matrix_rows(match), "bmatrix")
+
+
+def _text_matrix_rows(match):
+    return tuple(tuple(cell.strip().replace("-", "−") for cell in row.split(","))
+                 for row in re.findall(r"\[([^\[\]]+)\]", match[1]))
+
+
+def _matrix_label(text, start):
+    label = re.search(r"(?<!\w)([A-Za-z][A-Za-z0-9_]*)\s*=\s*$", text[:start])
+    return label[1] if label else None
+
+
+def _format_instruction_matrices(instruction, formula):
+    displayed = {(_matrix_label(formula, match.start()), _text_matrix_rows(match))
+                 for match in _TEXT_MATRIX.finditer(formula)}
+    for match in reversed(list(_TEXT_MATRIX.finditer(instruction))):
+        prefix, suffix = instruction[:match.start()], instruction[match.end():]
+        label = _matrix_label(instruction, match.start())
+        if label and (label, _text_matrix_rows(match)) in displayed:
+            assignment = re.search(rf"(?<!\w){re.escape(label)}\s*=\s*$", prefix)
+            preceding = prefix[:assignment.start()].rstrip()
+            if not preceding or preceding.endswith((".", "!", "?")):
+                if suffix.startswith("."):
+                    suffix = suffix[1:]
+                instruction = preceding + suffix
+            else:
+                instruction = prefix[:assignment.start()] + label + suffix
+        else:
+            instruction = prefix.rstrip() + _render_text_matrix(match) + ("\n" + suffix.lstrip() if suffix else "")
+    return instruction.strip()
 
 
 def _render_matrices(text):
@@ -125,7 +197,14 @@ def _render_matrices(text):
 
 
 def _generated_math(heading, instruction, formula, question):
+    instruction = _format_instruction_matrices(instruction, formula)
     if "\\" not in formula and not _MATRIX.search(instruction):
+        formulas = [part.strip() for part in formula.split(";")]
+        math = [_text_latex(part) for part in formulas]
+        if all(math):
+            compact, rich = _math_message(f"{heading}\n\n{instruction}", "\n".join(formulas),
+                                          r"\qquad ".join(math), question)
+            return compact, rich
         rendered = _TEXT_MATRIX.sub(_render_text_matrix, formula).replace(" \n", "\n").strip()
         compact = [part.translate(_MARKDOWN_ESCAPES) for part in (heading, instruction, rendered, question)]
         compact[2] = f"*{compact[2]}*"
@@ -158,59 +237,14 @@ def _math_message(instruction: str, formula: str, latex: str, question: str) -> 
     return compact, f"{instruction.translate(_MARKDOWN_ESCAPES)}\n\n$${latex}$$\n\n{question}"
 
 
-def _explanation_markdown(heading, body):
-    body = _BROKEN_TEX.sub(lambda match: _TEX_REPAIRS[match[0]], body)
-    body = re.sub(r"(?<!\$)\$[ \t]*\r?\n[ \t]*\$(?!\$)", "$$", body)
-    body = re.sub(r"(?m)^[ \t]*(?:```[^\n]*|#{1,6}[ \t]+)", "", body)
-    compact = [f"*{heading}*\n\n"]
-    rich = [f"**{heading}**\n\n"]
-
-    def prose(fragment):
-        fragment = fragment.replace("**", "").replace("`", "")
-        plain = _render_matrices(fragment) if _MATRIX.search(fragment) else _plain_math(fragment)
-        escaped = plain.translate(_MARKDOWN_ESCAPES)
-        compact.append(escaped)
-        rich.append(escaped)
-
-    offset = 0
-    has_formatting = False
-    for match in _EXPLANATION_TOKENS.finditer(body):
-        prose(body[offset:match.start()])
-        offset = match.end()
-        value = match[match.lastgroup].strip()
-        if not value:
-            continue
-        if match.lastgroup == "bold":
-            value = _plain_math(value).translate(_MARKDOWN_ESCAPES)
-            compact.append(f"*{value}*")
-            rich.append(f"**{value}**")
-            has_formatting = True
-            continue
-
-        latex = " ".join(value.split())
-        latex = _BARE_TEX.sub(lambda token: "\\" + {"rac": "frac", "imes": "times"}.get(token[0], token[0]), latex)
-        plain = _render_matrices(latex) if _MATRIX.search(latex) else _plain_math(latex)
-        fallback = plain.translate(_MARKDOWN_ESCAPES)
-        block = match.lastgroup in {"block", "display"}
-        compact.append(f"\n\n{fallback}\n\n" if block else fallback)
-        if re.search(r"[\$`<>]|\\(?:begin|end)\b", latex) or latex.count("{") != latex.count("}"):
-            rich.append(fallback)
-        elif block:
-            rich.append(f"\n\n$${latex}$$\n\n")
-            has_formatting = True
-        else:
-            rich.append(f"${latex}$")
-            has_formatting = True
-    prose(body[offset:])
-    return re.sub(r"\n{3,}", "\n\n", "".join(compact)), re.sub(r"\n{3,}", "\n\n", "".join(rich)) if has_formatting else None
-
-
 def telegram_markdown(text: str) -> tuple[str, str | None]:
     """Return MarkdownV2 plus rich Markdown with math for recognized problems."""
     task, separator, question = text.partition("\n\n")
     if separator:
-        if task == EXPLANATION_HEADING:
-            return _explanation_markdown(task, question)
+        if task in {CORRECT, INCORRECT}:
+            compact, rich = telegram_markdown(question)
+            verdict = task.translate(_MARKDOWN_ESCAPES)
+            return f"*{verdict}*\n\n{compact}", f"**{verdict}**\n\n{rich}" if rich is not None else None
         if task == EXAMPLE_HEADING or task.startswith(PRACTICE_HEADING + " "):
             body, separator, tail = question.partition("\n\n")
             instruction, newline, latex = body.rpartition("\n")

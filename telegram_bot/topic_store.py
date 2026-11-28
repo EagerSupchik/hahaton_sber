@@ -39,9 +39,6 @@ class TopicStore(WorkspaceStore):
                 CREATE TABLE IF NOT EXISTS telegram_lesson_focus (
                     session_id TEXT PRIMARY KEY REFERENCES sessions(id), question TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS telegram_lesson_solutions (
-                    session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS telegram_topic_answers (
                     request_id TEXT PRIMARY KEY, folder_id TEXT NOT NULL REFERENCES study_folders(id),
                     payload TEXT NOT NULL
@@ -90,22 +87,14 @@ class TopicStore(WorkspaceStore):
             db.execute("UPDATE study_folders SET material=? WHERE account_id=? AND id=?", (combined, owner, folder_id))
             db.execute("INSERT INTO telegram_material_requests VALUES (?)", (request_id,))
 
-    def set_focus(self, session_id: str, question: str, solution: dict) -> None:
+    def set_focus(self, session_id: str, question: str) -> None:
         with closing(self._connect()) as db, db:
             db.execute("INSERT OR IGNORE INTO telegram_lesson_focus VALUES (?, ?)", (session_id, question))
-            if solution:
-                db.execute("INSERT OR IGNORE INTO telegram_lesson_solutions VALUES (?, ?)",
-                           (session_id, json.dumps(solution, ensure_ascii=False)))
 
     def focus(self, session_id: str) -> str:
         with closing(self._connect()) as db:
             row = db.execute("SELECT question FROM telegram_lesson_focus WHERE session_id=?", (session_id,)).fetchone()
         return row["question"] if row else ""
-
-    def solution(self, session_id: str) -> dict:
-        with closing(self._connect()) as db:
-            row = db.execute("SELECT payload FROM telegram_lesson_solutions WHERE session_id=?", (session_id,)).fetchone()
-        return json.loads(row["payload"]) if row else {}
 
     def recent_formulas(self, folder_id: str) -> list[str]:
         with closing(self._connect()) as db:
@@ -133,3 +122,10 @@ class TopicStore(WorkspaceStore):
             raise NotFound("Практическая работа не найдена")
         state = json.loads(row["payload"])
         return {"task": state["exercises"][index]["task"][:450], "grade": state["grades"][index]}
+
+    def latest_completed_practice(self, learner: str) -> dict | None:
+        with closing(self._connect()) as db:
+            row = db.execute("""SELECT payload FROM assessment_runs WHERE learner=?
+                AND evidence_version LIKE 'generated:%' AND json_extract(payload, '$.status')='completed'
+                ORDER BY rowid DESC LIMIT 1""", (learner,)).fetchone()
+        return json.loads(row["payload"]) if row else None
