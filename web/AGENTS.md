@@ -2,10 +2,14 @@
 
 ## Agreed product direction
 
-- Web UI only; use the selected green and ivory design.
-- Russian interface, Georgia headings, Arial body, quiet long-form dialogue.
+- Web UI only. Use the course navigation, restrained typography, and profile-specific palettes. Keep explanatory labels in the UI only where they help the learner act.
+- Russian interface. The course overview opens first. Keep the tutor inside the shared platform layout.
 - No answers, solution formulas, definitions, or hidden model assessments in tutor messages.
-- Frontend owner: Лёша. Keep the API contract in ../docs/API.md stable.
+- Frontend owner: Илья. This checkout is the website. The team coordinates the .NET desktop client, Telegram client, and model work separately.
+- The first tutor screen is an empty chat. Keep demo conversations separate from real practice. The public UI does not label the tutoring method.
+- Profiles, themes, attempts, and confirmed exercises can be demonstrated locally. Treat the backend as the authority once real accounts and shared progress are integrated.
+- Present the problem in the chat as a plain instruction followed by a large, centered formula. Keep the exercise free of cards and borders. The composer supports solution attachments.
+- Keep the API contract in ../docs/API.md stable. Coordinate model and API changes with Павел using INTEGRATION.md.
 
 Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.
 
