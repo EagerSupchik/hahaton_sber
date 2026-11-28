@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 from app.generated_content import ASSESSMENT_FORMATS, TOPICS, generate_course_exercises
 from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery
 from app.pedagogy import normalized
+from app.scaffolding import asks_for_simplification
 from app.store import Conflict, NotFound
-from app.topic_intent import identify_intent
+from app.topic_intent import TOPIC_ALIASES, identify_intent
 from app.workspace import clean, topic_key
 
 SWITCH = re.compile(r"^(?:давай\s+)?(?:(?:(?:я\s+)?хочу|можно)\s+)?(?:"
@@ -18,6 +19,26 @@ SWITCH = re.compile(r"^(?:давай\s+)?(?:(?:(?:я\s+)?хочу|можно)\s+
 CASUAL_SWITCH = re.compile(r"^давай\s+теперь\s+(.+)$")
 NEXT = re.compile(r"^(?:давай\s+)?(?:следующ\w+|нов(?:ую|ая)|друг(?:ую|ая))\s+задач\w*[.!?]*$")
 TOPIC_CHECK_POLICY = MasteryPolicy(minimum_exercises=2, minimum_unassisted=1, minimum_topics=1)
+TOPIC_NAMES = {"limits": "Пределы", "derivatives": "Производные", "integrals": "Интегралы", "series": "Ряды",
+               "linear": "Линейная алгебра", "equations": "Дифференциальные уравнения", "geometry": "Геометрия"}
+COURSE_ALIASES = {key: value for key, value in TOPIC_ALIASES.items() if key != "differential_equations"} | {
+    "equations": TOPIC_ALIASES["differential_equations"],
+    "series": r"\b(?:ряд(?:ы|ов|ам|ах|ом|е)?|степенн\w+\s+ряд\w*)\b",
+    "linear": r"\b(?:линейн\w+\s+алгебр\w*|матриц\w*|определител\w*|слау)\b",
+    "geometry": r"\b(?:геометри\w*|пифагор\w*|треугольник\w*)\b",
+}
+STUDY_REQUEST = re.compile(r"^(?:(?:(?:ты\s+)?можешь|можно|пожалуйста|привет|а|я\s+хочу|хочу)\s*,?\s+)*"
+                           r"(?:поясн\w*|объясн\w*|расскаж\w*|рассказ\w*|разбер\w*|разобра\w*|"
+                           r"вычисли\w*|найд\w*|реши\w*|изуч\w*|что\s+(?:такое|значит)|как\s+(?:найти|вычислить|решать))\b")
+WORK_NOUN = r"(?:контрольн\w*(?:\s+работ\w*)?|проверочн\w*(?:\s+работ\w*)?|кр|тест)"
+WORK_VERB = r"(?:созда\w*|сдела\w*|сгенерир\w*|состав\w*|подготов(?:ь|ьте|ить|ишь|ите)|дай|дайте|выдай|открой)"
+WORK_REQUEST = re.compile(rf"\b{WORK_VERB}\b.{{0,45}}\b{WORK_NOUN}\b|\b(?:хочу|можно|давай|нужн\w*)\s+(?:пройти\s+)?{WORK_NOUN}\b"
+                          rf"|\b{WORK_NOUN}\b.{{0,36}}\b{WORK_VERB}\b")
+WORK_NEGATION = re.compile(rf"\bне\s+(?:надо\s+|нужно\s+)?(?:{WORK_VERB}|хочу|нужн\w*)\b")
+
+
+def _course_topics(text):
+    return {topic for topic, pattern in COURSE_ALIASES.items() if re.search(pattern, normalized(text))}
 
 
 def _require_fields(data, required, optional=()):
@@ -146,20 +167,49 @@ class WorkspaceService:
                 "progress": {**stats, **mastery, "weak_tasks": weak_tasks, "difficulty": difficulty}}
 
     def _offer(self, folder, chat, session):
-        if folder["free"] or chat["review_key"] or session.status != "completed" or session.choosing_subtopic:
+        if folder["free"]:
             return None
-        decision = self.repository.offer(session.id, session.exercise_number)
+        explicit = session.assessment_request
+        if not explicit and (chat["review_key"] or session.status != "completed" or session.choosing_subtopic):
+            return None
+        offer_id = explicit["id"] if explicit else session.exercise_number
+        decision = self.repository.offer(session.id, offer_id)
         if decision is not None:
             if decision["decision"] == "declined":
-                return {"id": session.exercise_number, "status": "declined"}
-            return {"id": session.exercise_number, "status": "ready" if decision["work_id"] else "confirmed",
+                return {"id": offer_id, "status": "declined"}
+            return {"id": offer_id, "status": "ready" if decision["work_id"] else "confirmed",
                     "format": decision["decision"], "work_id": decision["work_id"]}
         work = self.assessments.active_generated(_learner(folder))
         if work:
             return {"status": "existing", "work_id": work["assessment_id"]}
-        context = self.context(folder, session.id, session=session, subtopic=session.subtopic)
-        if context["progress"]["readiness"]:
-            return {"id": session.exercise_number, "status": "pending"}
+        if explicit or self.context(folder, session.id, session=session, subtopic=session.subtopic)["progress"]["readiness"]:
+            return {"id": offer_id, "status": "pending"}
+        return None
+
+    def _route(self, folder, chat, session, text, change):
+        words = normalized(text).strip(".!? «»")
+        work = bool(WORK_REQUEST.search(words) and not WORK_NEGATION.search(words))
+        subjects = _course_topics(words)
+        if folder["free"]:
+            if work:
+                target = f' «{TOPIC_NAMES[next(iter(subjects))]}»' if len(subjects) == 1 else ""
+                return f"Открой или создай чат в учебной теме{target}, чтобы выбрать формат и пройти контрольную."
+            return None
+        if subjects and (session.choosing_subtopic or change or work or STUDY_REQUEST.match(words)
+                         or SWITCH.fullmatch(words) or CASUAL_SWITCH.fullmatch(words)
+                         or words in {normalized(name) for name in TOPIC_NAMES.values()}):
+            current = {folder["catalog_topic"]}
+            if "custom" in current:
+                current = _course_topics(folder["topic"])
+            if current and not subjects & current:
+                names = " или ".join(f"«{TOPIC_NAMES[topic]}»" for topic in sorted(subjects))
+                return f"В этом чате мы занимаемся темой «{folder['topic']}». Чтобы разобрать запрос, открой или создай чат по теме {names}."
+        if work:
+            offer = self._offer(folder, chat, session)
+            if not offer or offer["status"] in {"declined", "ready"}:
+                # Explicit requests use negative chat versions, distinct from automatic exercise offers.
+                session.assessment_request = {"id": -(session.version + 1), "subtopic": session.subtopic}
+            return ""
         return None
 
     def _view_session(self, folder, chat, session, response=None):
@@ -230,8 +280,7 @@ class WorkspaceService:
         difficulty = context["progress"]["difficulty"] if context else 2
         if not task and not folder["free"]:
             meta = {"folder_id": folder["id"], "title": title or "Новый чат", "study_topic": topic_key(folder)}
-            return self.tutor.create(workspace=meta, difficulty=difficulty,
-                                     opening_question="Что конкретно хочешь повторить по этой теме?")
+            return self.tutor.create(workspace=meta, difficulty=difficulty, choose_subtopic=True)
         if not task:
             if not topic or (folder["free"] and topic == "custom"):
                 raise ValueError("Выберите тему или введите условие")
@@ -245,7 +294,9 @@ class WorkspaceService:
         text = clean(text, 4000, 1)
         words = normalized(text).strip(".!? «»")
         switch = SWITCH.fullmatch(words) or CASUAL_SWITCH.fullmatch(words)
-        if session.choosing_subtopic or not session.task:
+        if session.choosing_subtopic and asks_for_simplification(text):
+            subtopic = session.subtopic or folder["topic"]
+        elif session.choosing_subtopic or not session.task:
             subtopic = switch[1] if switch else text
         elif NEXT.fullmatch(words):
             subtopic = session.subtopic or folder["topic"]
@@ -266,12 +317,12 @@ class WorkspaceService:
             excluded = list(dict.fromkeys(item.splitlines()[-1] for item in context["recent_tasks"]))
             task = generate_course_exercises(self.tutor.client, folder["catalog_topic"], difficulty, 1, excluded,
                                              study_context=context)[0].task
-        return task, subtopic, difficulty
+        return task, subtopic, difficulty, context
 
     def _decide(self, folder, chat, data):
         _require_fields(data, ("offer_id", "decision"))
         episode, decision = data["offer_id"], data["decision"]
-        if type(episode) is not int or episode < 0 or not isinstance(decision, str) or decision not in ASSESSMENT_FORMATS | {"declined"}:
+        if type(episode) is not int or not isinstance(decision, str) or decision not in ASSESSMENT_FORMATS | {"declined"}:
             raise ValueError("Проверьте решение по проверочной")
         session = self.tutor.store.get(chat["session_id"])
         previous = self.repository.offer(session.id, episode)
@@ -284,7 +335,9 @@ class WorkspaceService:
             raise Conflict("Решение по этому предложению уже сохранено")
         if decision != "declined" and not saved["work_id"]:
             subtopic = session.subtopic
-            if episode < len(session.previous_exercises):
+            if episode < 0 and session.assessment_request and session.assessment_request["id"] == episode:
+                subtopic = session.assessment_request["subtopic"]
+            elif 0 <= episode < len(session.previous_exercises):
                 subtopic = session.previous_exercises[episode]["subtopic"]
             context = self.context(folder, session.id, session=session, subtopic=subtopic)
             work = self.assessments.start_generated(_learner(folder), topic=folder["catalog_topic"],
@@ -330,7 +383,8 @@ class WorkspaceService:
                 practice = lambda session, text, change: self._practice(folder, session, text, change)
             if data.get("change_subtopic") and practice is None:
                 raise ValueError("Смена подтемы доступна в учебной теме")
-            result = self.tutor.reply(parts[1], **data, study_context=context, practice=practice)
+            result = self.tutor.reply(parts[1], **data, study_context=context, practice=practice,
+                                     route=lambda session, text, change: self._route(folder, chat, session, text, change))
             return 200, self._view_session(folder, chat, self.tutor.store.get(parts[1]), result)
         if len(parts) == 3 and parts[0] == "chats" and parts[2] == "assessment-offer":
             chat = self.repository.chat(account_id, parts[1])

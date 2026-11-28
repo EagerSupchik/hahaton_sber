@@ -41,7 +41,8 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-crumb { display: flex; align-items: center; gap: 9px; min-width: 0; color: var(--muted); font-size: .885rem; }
 .ws-crumb button { padding: 4px 0; border: 0; color: inherit; background: transparent; white-space: nowrap; }
 .ws-crumb b { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ws-top-account { margin-left: auto; }
+.ws-top-account { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: min(260px, 46%); margin-left: auto; padding: 2px 2px 2px 8px; border: 0; background: transparent; border-radius: 22px; color: var(--ink); }
+.ws-account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .875rem; font-weight: 680; }
 .ws-icon-button { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; flex: 0 0 auto; border: 0; border-radius: 12px; background: var(--soft); color: var(--green-text); }
 .ws-icon-button:hover, .ws-top-account:hover { background: var(--mint); }
 .ws-folder-toggle,.ws-scrim,.ws-folder-scrim { display: none; }
@@ -130,6 +131,7 @@ button:disabled { cursor: default; opacity: .54; }
 .math-display, .math-fallback { display: block; text-align: center; margin-block: 11px; padding: 4px; overflow: auto; font-family: 'Cambria Math', math, Georgia, serif; font-size: clamp(1.5rem, 4vw, 2.1rem); white-space: normal; }
 .math-inline { display: inline-block; max-width: 100%; font-family: 'Cambria Math', math, Georgia, serif; overflow-wrap: anywhere; }
 .ws-review-answer { margin-bottom: 12px; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.ws-chat-state { margin-top: 15px; }
 .ws-message { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; }
 .ws-message > div { padding: 9px 12px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); min-width: 0; max-width: min(86%, 650px); }
 .ws-message.is-student { justify-content: flex-end; }

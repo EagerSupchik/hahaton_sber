@@ -97,7 +97,10 @@ export function Workspace() {
   }
   function openFolder(folderId, view = 'overview', entry) { navigate({ page: 'topic', id: folderId, tab: view, item: entry }); }
   function selectSection(section) { navigate({ page: section }); }
-  function onSignedIn(profile) { setAccount(profile); setAccountError(''); refresh(); }
+  function onSignedIn(profile, demo = false) {
+    setAccount(profile); setAccountError(''); refresh();
+    if (demo) navigate({ page: 'home' });
+  }
   async function logout() {
     try { await request('/api/account/logout', {}); setAccount(null); setAccountError(''); navigate({ page: 'home' }); }
     catch (failure) { setAccountError(failure.message); }
@@ -129,8 +132,9 @@ export function Workspace() {
         onChat={entry => openFolder(id, 'chat', entry)} onChecks={() => openFolder(id, 'checks')} onNew={startChat} creating={creating} /></div>;
       if (tab === 'checks' && !folder.free) content = <FolderChecks key={`${id}:${item ?? ''}`} folder={folder} requestedId={item} onStats={refresh} onReview={chatCreated} />;
       else if (tab === 'new' && folder.free) content = <NewFolderChat key={id} folder={folder} onCreated={chatCreated} />;
-      else if (tab === 'chat' && item) content = <FolderChat key={item} chatId={item} folder={folder} onUpdate={refresh} onReviewBack={work => openFolder(id, 'checks', work)} onNew={startChat} />;
-      else content = <FolderOverview folder={folder} onNew={startChat} creating={creating} />;
+      else if (tab === 'chat' && item) content = <FolderChat key={item} chatId={item} folder={folder} onUpdate={refresh} onReviewBack={work => openFolder(id, 'checks', work)}
+        onNew={startChat} onTopics={() => selectSection('home')} />;
+      else content = <FolderOverview folder={folder} onChat={entry => openFolder(id, 'chat', entry)} onNew={startChat} creating={creating} />;
     }
   } else if (page === 'profile' || page === 'settings') content = <AccountPanel key={`${account.id}:${page}`} account={account} settings={page === 'settings'} onUpdate={setAccount} onLogout={logout} onSettings={() => selectSection(page === 'profile' ? 'settings' : 'profile')} />;
   else if (page === 'dashboard') content = dashboard.data ? <Dashboard data={dashboard.data} onOpen={openFolder} /> : <div className="ws-content-inner"><ErrorNotice error={dashboard.error} retry={refresh} />{!dashboard.error && <p role="status">Загружаем прогресс…</p>}</div>;
@@ -153,7 +157,9 @@ export function Workspace() {
         {sidebar && <button ref={folderButton} type="button" className="ws-icon-button ws-folder-toggle" aria-label="Открыть меню темы" aria-expanded={folderMenu} onClick={() => {
           setFolderMenu(true); requestAnimationFrame(() => document.querySelector('.ws-parent')?.focus());
         }}><Glyph name="topics" /></button>}
-        <button type="button" className="ws-avatar ws-top-account" aria-label={account ? 'Открыть профиль' : 'Войти'} onClick={() => selectSection('profile')}><Glyph name="user" size={19} /></button>
+        <button type="button" className="ws-top-account" aria-label={account ? `Профиль: ${account.name}` : 'Войти'} onClick={() => selectSection('profile')}>
+          {account && <span className="ws-account-name">{account.name}</span>}<span className="ws-avatar"><Glyph name="user" size={19} /></span>
+        </button>
       </header>
       <div className={`ws-main-body${sidebar ? ' has-folder' : ''}`} onKeyDown={event => { if (folderMenu && event.key === 'Escape') closeFolderMenu(); }}>
         {folderMenu && <button className="ws-folder-scrim" type="button" tabIndex={-1} aria-label="Закрыть список чатов" onClick={closeFolderMenu} />}

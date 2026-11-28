@@ -9,16 +9,16 @@ from uuid import uuid4
 
 from app import prompts
 from app.assessment_grading import radical_result_mismatch
-from app.gigachat import ProviderError, ProviderFormatError
+from app.gigachat import ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
 from app.pedagogy import (
     asks_for_answer, is_generic_question, prepare_question, question_focus_key,
-    question_structure_rejection, safe_fallback,
+    question_structure_rejection,
 )
 from app.scenarios import SCENARIOS
-from app.scaffolding import asks_for_simplification, simpler_question
+from app.scaffolding import asks_for_simplification
 from app.store import Conflict, Store
 
 
@@ -32,6 +32,7 @@ REPAIR_INSTRUCTIONS = {
     "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
     "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
     "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
+    "markup_or_code": "Оставь обычный текст. Для выражения из условия допустима встроенная запись с $...$.",
     "notation_not_in_source": "Назови объект словами или процитируй обозначение из условия или шага студента.",
     "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
     "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
@@ -50,28 +51,26 @@ class TutorService:
 
     def create(self, *, scenario_id: str | None = None, task: str | None = None,
                difficulty: int = 2, workspace: dict | None = None, _session_id: str | None = None,
-               opening_question: str = "") -> dict:
-        if not opening_question and bool(scenario_id) == bool(task):
+               choose_subtopic: bool = False) -> dict:
+        if not choose_subtopic and bool(scenario_id) == bool(task):
             raise ValueError("Укажите либо scenario_id, либо собственную задачу")
         if type(difficulty) is not int or not 1 <= difficulty <= 3:
             raise ValueError("Неверная сложность задания")
+        display = ""
         if scenario_id:
             scenario = next((item for item in SCENARIOS if item["id"] == scenario_id), None)
             if scenario is None:
                 raise ValueError("Неизвестный сценарий")
             task = scenario["task"]
-        if opening_question and workspace is not None and not task and not scenario_id:
+            display = scenario.get("task_display", "")
+        if choose_subtopic and workspace is not None and not task and not scenario_id:
             task = ""
         elif not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
-        first = opening_question or safe_fallback(task, [])
-        if workspace and workspace.get("review_key"):
-            first = "На каком шаге твоё рассуждение привело к ответу из проверочной?"
         session = Session(id=_session_id or str(uuid4()), task=task.strip(), scenario_id=scenario_id,
                           difficulty=difficulty,
-                          messages=[Message("assistant", first)], last_question=first,
                           learning_plan=make_plan(task) if task else None, hint_count=0,
-                          choosing_subtopic=bool(opening_question))
+                          choosing_subtopic=choose_subtopic, task_display=display)
         if workspace is None:
             self.store.create(session)
         else:
@@ -90,7 +89,9 @@ class TutorService:
             question = prepare_question(raw)
             if question != raw:
                 self._record("structure", "normalized", "punctuation")
-            rejection = question_structure_rejection(question, context["task"], context["student"])
+            review = (context.get("study_context") or {}).get("assessment_submission", "")
+            sources = context["student"] + "\n" + review
+            rejection = question_structure_rejection(question, context["task"], sources)
             if rejection:
                 self._record("structure", "rejected", rejection)
                 return None, rejection
@@ -107,6 +108,9 @@ class TutorService:
                 "task": context["task"], "student_history": context["history"],
                 "student": context["student"], "candidate_question": question,
                 "last_question": context["last_question"], "hint": context["hint"],
+                "turn_kind": context.get("turn_kind"), "scaffold_origin": context.get("scaffold_origin"),
+                "scaffold_depth": context.get("scaffold_depth"), "recent_questions": context["recent_questions"],
+                "assessment_submission": review,
             })
             if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
                 if audit["safe"] is True and audit["reason"] == "ok":
@@ -122,22 +126,34 @@ class TutorService:
 
     def _question(self, context: dict) -> str:
         question, reason = self._candidate(context)
-        if question is None and reason in REPAIR_INSTRUCTIONS:
+        if question is None:
             self._record("repair", "attempted", reason)
-            repair_context = {**context, "repair_reason": reason, "repair_instruction": REPAIR_INSTRUCTIONS[reason]}
-            try:
-                question, reason = self._candidate(repair_context)
-            except ProviderError:
-                self._record("repair", "invalid", "provider_error")
-                reason = "repair_provider_error"
+            instruction = REPAIR_INSTRUCTIONS.get(reason, "Задай один короткий вопрос о проверяемой детали условия или рассуждения.")
+            repair_context = {**context, "repair_reason": reason, "repair_instruction": instruction}
+            question, reason = self._candidate(repair_context)
         if question is not None:
             self._record("reply", "generated")
             return question
-        self._record("reply", "fallback", reason)
-        return safe_fallback(context["task"], context["recent_questions"], context["student"], hint=context["hint"])
+        self._record("reply", "unavailable", reason)
+        raise ProviderFormatError("Модель не смогла подготовить проверенный вопрос. Попробуй отправить сообщение ещё раз.")
+
+    @staticmethod
+    def _context(session, text, hint, study_context):
+        recent = [message for message in session.messages if message.role in {"user", "assistant"}][-24:]
+        if session.learning_plan is None:
+            session.learning_plan = make_plan(session.task)
+        context = {"task": session.task, "student": text, "last_question": session.last_question,
+                   "history": [asdict(message) for message in recent],
+                   "recent_questions": [message.content for message in recent if message.role == "assistant"],
+                   "learning_plan": session.learning_plan,
+                   "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
+                   "difficulty": session.difficulty, "hint": hint}
+        if study_context:
+            context["study_context"] = study_context
+        return context
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False,
-              study_context: dict | None = None, change_subtopic: bool = False, practice=None) -> dict:
+              study_context: dict | None = None, change_subtopic: bool = False, practice=None, route=None) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError("Сообщение должно содержать от 1 до 4000 символов")
         if not isinstance(request_id, str) or not 8 <= len(request_id) <= 100:
@@ -155,48 +171,57 @@ class TutorService:
             session = self.store.get(session_id)
             if session.version != expected_version:
                 raise Conflict("Обновите занятие: версия сообщения устарела")
-            if practice is not None and not hint:
+            if route is not None and not hint:
+                result = route(session, text, change_subtopic)
+                if result is not None:
+                    session.messages.append(Message("action", text))
+                    if result:
+                        session.messages.append(Message("notice", result))
+                    session.version += 1
+                    response = session.public()
+                    self.store.save_turn(session, expected_version, request_id, fingerprint, response)
+                    return response
+            direct = asks_for_answer(text)
+            simplify = hint or asks_for_simplification(text)
+            if practice is not None and not hint and (session.choosing_subtopic or change_subtopic or not (direct or simplify)):
                 action = practice(session, text, change_subtopic)
                 if action is not None:
                     if action == "clarify":
                         session.choosing_subtopic = True
-                        question = "Какую подтему хочешь разобрать дальше?"
-                        session.messages.extend([Message("user", text), Message("assistant", question)])
+                        session.messages.append(Message("user", text))
                     else:
-                        task, subtopic, difficulty = action
-                        self._change_exercise(session, task, subtopic, difficulty, text)
+                        task, subtopic, difficulty, task_context = action
+                        self._change_exercise(session, task, subtopic, difficulty, text, task_context)
                     session.version += 1
                     response = session.public()
                     self.store.save_turn(session, expected_version, request_id, fingerprint, response)
                     return response
             if session.status != "active":
                 raise Conflict("Занятие завершено; начните новое")
+            if not session.task or session.choosing_subtopic:
+                raise Conflict("Сначала укажите подтему занятия")
             if session.turn_count >= 100:
                 raise Conflict("Достигнут лимит занятия; начните новую сессию")
-            recent = session.messages[-24:]
-            recent_questions = [message.content for message in recent if message.role == "assistant"]
-            if session.learning_plan is None:
-                session.learning_plan = make_plan(session.task)
-            context = {"task": session.task, "student": text, "last_question": session.last_question,
-                       "history": [asdict(message) for message in recent], "recent_questions": recent_questions,
-                       "learning_plan": session.learning_plan,
-                       "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
-                       "difficulty": session.difficulty, "hint": hint}
-            if study_context:
-                context["study_context"] = study_context
-            if asks_for_answer(text):
+            context = self._context(session, text, hint, study_context)
+            if direct:
                 self._record("reply", "direct_redirect")
-                question = safe_fallback(session.task, recent_questions)
-            elif hint or asks_for_simplification(text):
+                context.update(turn_kind="direct_answer_request", student="", hint=bool(hint or session.scaffold_depth),
+                               scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
+                question = self._question(context)
+            elif not session.last_question and text == "С чего начать?" and hint:
+                context.update(turn_kind="opening", student="", hint=False)
+                question = self._question(context)
+            elif simplify:
                 if session.hint_count is not None:
                     session.hint_count += 1
                 session.difficulty = max(1, session.difficulty - 1)
-                if not session.scaffold_origin:
+                if session.scaffold_depth == 0:
                     session.scaffold_origin = session.last_question
-                question, session.scaffold_depth, goal = simpler_question(
-                    session.scaffold_origin, session.scaffold_depth, recent_questions,
-                )
-                self._record("reply", "scaffold", goal)
+                session.scaffold_depth += 1
+                context.update(turn_kind="scaffold", hint=True, difficulty=session.difficulty,
+                               scaffold_origin=session.scaffold_origin, scaffold_depth=session.scaffold_depth)
+                question = self._question(context)
+                self._record("reply", "scaffold")
             else:
                 try:
                     assessment = Assessment.parse(self.client.complete_json(prompts.ASSESS, context))
@@ -213,7 +238,7 @@ class TutorService:
                         session.completed_steps.append(assessment.demonstrated_step)
                 if assessment.misconception:
                     session.mistakes.append(assessment.misconception)
-                if session.scaffold_origin and (
+                if session.scaffold_depth and (
                     assessment.quality == "correct"
                     or (assessment.quality == "partial" and assessment.demonstrated_step)
                 ):
@@ -239,13 +264,15 @@ class TutorService:
                         pass
                 if confirmed:
                     session.status = "completed"
-                    question = "Как бы ты объяснил ход своего решения другому студенту?"
+                    question = ""
                     self._record("reply", "completed")
                 else:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
                     question = self._question(context)
-            session.messages.extend([Message("user", text), Message("assistant", question)])
-            session.last_question = question
+            session.messages.append(Message("user", text))
+            if question:
+                session.messages.append(Message("assistant", question))
+                session.last_question = question
             session.turn_count += 1
             session.version += 1
             response = session.public()
@@ -253,23 +280,28 @@ class TutorService:
             self.store.save_turn(session, expected_version, request_id, fingerprint, response)
             return response
 
-    @staticmethod
-    def _change_exercise(session, task, subtopic, difficulty, text):
+    def _change_exercise(self, session, task, subtopic, difficulty, text, study_context):
         if len(session.previous_exercises) >= 40:
             raise Conflict("В этом чате уже 40 заданий. Откройте новый чат по теме.")
         evidence = asdict(ExerciseEvidence.from_session(session)) if session.task else None
         session.previous_exercises.append({
-            "task": session.task, "task_after": session.task_after, "subtopic": session.subtopic,
+            "task": session.task, "task_display": session.task_display,
+            "task_after": session.task_after, "subtopic": session.subtopic,
             "messages": [asdict(message) for message in session.messages], "evidence": evidence,
             "mistakes": session.mistakes[-4:], "difficulty": session.difficulty,
         })
-        first = safe_fallback(task, [])
         session.task, session.subtopic, session.difficulty = task, subtopic, difficulty
+        session.scenario_id, session.task_display = None, ""
+        session.assessment_request = None
         session.status, session.turn_count, session.hint_count = "active", 0, 0
-        session.learning_plan, session.last_question = make_plan(task), first
+        session.learning_plan, session.last_question = make_plan(task), ""
         session.completed_steps, session.mistakes = [], []
         session.scaffold_origin, session.scaffold_depth = "", 0
         session.exercise_number += 1
         session.choosing_subtopic, session.task_after = False, 1
-        session.messages = [Message("user", text), Message("assistant", first)]
+        session.messages = [Message("user", text)]
+        context = self._context(session, "", False, study_context)
+        context["turn_kind"] = "opening"
+        session.last_question = self._question(context)
+        session.messages.append(Message("assistant", session.last_question))
 

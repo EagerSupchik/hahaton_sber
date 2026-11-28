@@ -39,13 +39,17 @@ class Store:
 
     def create(self, session: Session, workspace: dict | None = None) -> None:
         with closing(self._connect()) as db, db:
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session.id, session.version, json.dumps(asdict(session), ensure_ascii=False)))
-            if workspace is not None:
-                cursor = db.execute("""INSERT INTO workspace_chats VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(review_key) DO NOTHING""", (session.id, workspace["folder_id"], workspace["title"],
-                    workspace["study_topic"], workspace.get("review_key"), workspace.get("review_text"), session.created_at))
-                if not cursor.rowcount:
-                    raise Conflict("Разбор уже открыт")
+            self.insert_session(db, session, workspace)
+
+    @staticmethod
+    def insert_session(db, session: Session, workspace: dict | None = None) -> None:
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (session.id, session.version, json.dumps(asdict(session), ensure_ascii=False)))
+        if workspace is not None:
+            cursor = db.execute("""INSERT INTO workspace_chats VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(review_key) DO NOTHING""", (session.id, workspace["folder_id"], workspace["title"],
+                workspace["study_topic"], workspace.get("review_key"), workspace.get("review_text"), session.created_at))
+            if not cursor.rowcount:
+                raise Conflict("Разбор уже открыт")
 
     def get(self, session_id: str) -> Session:
         with closing(self._connect()) as db:

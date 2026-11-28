@@ -27,11 +27,12 @@ export function ErrorNotice({ error, retry }) {
 export function SignIn({ onSuccess }) {
   const [mode, setMode] = useState('login');
   const [busy, setBusy] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
   const [error, setError] = useState('');
   const registering = mode === 'register';
   async function submit(event) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || demoBusy) return;
     const data = Object.fromEntries(new FormData(event.currentTarget));
     setBusy(true);
     setError('');
@@ -39,14 +40,21 @@ export function SignIn({ onSuccess }) {
     catch (failure) { setError(failure.message); }
     finally { setBusy(false); }
   }
+  async function openDemo() {
+    if (busy || demoBusy) return;
+    setDemoBusy(true); setError('');
+    try { onSuccess(await request('/api/account/demo', {}), true); }
+    catch (failure) { setError(failure.message); }
+    finally { setDemoBusy(false); }
+  }
   return <section className="ws-auth">
     <div className="ws-auth-intro"><span className="ws-hero-icon"><Glyph name="folders" size={33} /></span><h1>Твои темы.<br />Твой темп.</h1>
       <p>Возвращайся к задачам и проверочным по своим темам.</p>
     </div>
     <form className="ws-auth-form" onSubmit={submit}>
       <div className="ws-segment" aria-label="Аккаунт">
-        <button type="button" aria-pressed={!registering} disabled={busy} onClick={() => { setMode('login'); setError(''); }}>Вход</button>
-        <button type="button" aria-pressed={registering} disabled={busy} onClick={() => { setMode('register'); setError(''); }}>Регистрация</button>
+        <button type="button" aria-pressed={!registering} disabled={busy || demoBusy} onClick={() => { setMode('login'); setError(''); }}>Вход</button>
+        <button type="button" aria-pressed={registering} disabled={busy || demoBusy} onClick={() => { setMode('register'); setError(''); }}>Регистрация</button>
       </div>
       <h2>{registering ? 'Создай аккаунт' : 'Войди в «Шаг»'}</h2>
       {registering && <label>Имя<input name="name" maxLength={48} required autoComplete="name" /></label>}
@@ -54,7 +62,8 @@ export function SignIn({ onSuccess }) {
       <label>Пароль<input name="password" type="password" required minLength={registering ? 8 : undefined} maxLength={128}
         autoComplete={registering ? 'new-password' : 'current-password'} /></label>
       <ErrorNotice error={error} />
-      <button type="submit" className="ws-button" disabled={busy}>{busy ? 'Подождите…' : registering ? 'Зарегистрироваться' : 'Войти'}</button>
+      <button type="submit" className="ws-button" disabled={busy || demoBusy}>{busy ? 'Подождите…' : registering ? 'Зарегистрироваться' : 'Войти'}</button>
+      <button type="button" className="ws-button ws-secondary" disabled={busy || demoBusy} onClick={openDemo}>{demoBusy ? 'Открываем…' : 'Войти в демо'}</button>
     </form>
   </section>;
 }

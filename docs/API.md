@@ -22,13 +22,14 @@ POST требует `Content-Type: application/json`. Максимум тела 
 | --- | --- |
 | `POST /api/account/register` | Регистрация и вход. Поля `name`, `email`, `password` |
 | `POST /api/account/login` | Вход. Поля `email`, `password` |
+| `POST /api/account/demo` | Войти в отдельный демонстрационный аккаунт. Тело `{}`. Создаёт две учебные темы с задачами |
 | `GET /api/account/me` | Профиль текущего пользователя |
 | `POST /api/account/settings` | Изменить `name`, `theme` |
 | `POST /api/account/logout` | Завершить текущую сессию |
 | `GET /api/workspace/folders` | Список тем аккаунта. Ранее созданные подпапки показываются как отдельные темы |
 | `POST /api/workspace/folders` | Создать тему. Поля `name`, `topic`, `catalog_topic`, опционально `material` |
 | `GET /api/workspace/folders/{id}` | Тема и её чаты |
-| `POST /api/workspace/folders/{id}/chats` | Открыть чат. Опционально `task`, `catalog_topic`, `title`. Без `task` учебный чат начинается с вопроса о подтеме |
+| `POST /api/workspace/folders/{id}/chats` | Открыть чат. Опционально `task`, `catalog_topic`, `title`. Без `task` учебный чат запрашивает выбор подтемы |
 | `GET /api/workspace/chats/{id}` | Метаданные и учебная сессия |
 | `POST /api/workspace/chats/{id}/messages` | Учебный ход с полями v1. `change_subtopic: true` трактует `text` как новую подтему |
 | `POST /api/workspace/chats/{id}/assessment-offer` | Ответ на предложение тьютора. Поля `offer_id`, `decision`. Значения `decision` — `declined`, `choice`, `short`, `explained` |
@@ -46,7 +47,7 @@ POST требует `Content-Type: application/json`. Максимум тела 
 
 ## Новое занятие
 
-Либо {"scenario_id":"limit-radical"}, либо {"task":"Полное условие своей задачи по высшей математике"}. Не передавать оба источника одновременно. Начальная реплика безопасная и не вызывает модель. Успех: 201 и Session.
+Укажите `scenario_id` (`limit-radical` или `pythagoras-proof`) либо `task` с условием своей задачи. Успех возвращает `201` и `Session` с пустым списком `messages`. Чтобы получить первый вопрос без ученической попытки, передайте `text: "С чего начать?"` и `hint: true` в `/messages`. Сервер сгенерирует и проверит вопрос. `task_display`, если задано, содержит постановку и формулу для показа. `task` остаётся источником математического контекста.
 
 Опциональное поле `difficulty` задаёт начальную сложность от 1 до 3. По умолчанию используется 2.
 

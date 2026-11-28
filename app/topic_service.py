@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from app.mastery import task_key
 from app.pedagogy import normalized
-from app.pedagogy import safe_fallback
 from app.store import Conflict, NotFound
 from app.topic_catalog import TOPICS, catalog
 from app.topic_intent import identify_intent
@@ -221,11 +220,9 @@ class TopicService:
     def _issue(state, subtopic, difficulty):
         exercise = TOPICS[state["topic_id"]].generator(subtopic, difficulty, set(state["used"]))
         state["used"].append(task_key(exercise.task))
-        first = safe_fallback(exercise.task, [])
         state.update(
             status="exercise", tutor_version=0,
-            exercise={**exercise.public(), "subtopic_id": exercise.topic, "first_question": first,
-                      "messages": [{"role": "assistant", "content": first}]},
+            exercise={**exercise.public(), "subtopic_id": exercise.topic, "first_question": None, "messages": []},
         )
 
     def answer_diagnostic(self, learner, trajectory_id, *, text, request_id, expected_version):
@@ -281,6 +278,9 @@ class TopicService:
                 state["assessment_available"] = assessor.readiness(learner)["assessment_available"]
             state["tutor_version"] = result["version"]
             exercise["messages"] = result["messages"]
+            if exercise["first_question"] is None:
+                exercise["first_question"] = next((message["content"] for message in result["messages"]
+                                                   if message["role"] == "assistant"), None)
             if result["status"] == "completed":
                 state["completed"].append({"id": exercise["exercise_id"], "topic": exercise["subtopic_id"],
                                            "hint_count": snapshot.hint_count, "difficulty": exercise["difficulty"]})

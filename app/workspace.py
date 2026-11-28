@@ -10,7 +10,9 @@ import time
 from contextlib import closing
 from uuid import uuid4
 
-from app.models import now
+from app.learning_plan import make_plan
+from app.models import Session, now
+from app.scenarios import DEMO_SCENARIOS, SCENARIOS
 from app.store import Conflict, NotFound
 
 
@@ -99,13 +101,49 @@ class WorkspaceStore:
         account_id, salt = str(uuid4()), secrets.token_bytes(16)
         digest = _password(password, salt)
         with closing(self._connect()) as db, db:
-            cursor = db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 'light') ON CONFLICT(email) DO NOTHING",
-                                (account_id, email, name, salt, digest))
-            if not cursor.rowcount:
-                raise Conflict("Аккаунт с таким адресом уже существует")
-            db.execute("INSERT INTO study_folders VALUES (?, ?, NULL, ?, '', '', '', 1, ?)",
-                       (str(uuid4()), account_id, "Свободные чаты", now()))
-            return self._session(db, db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone())
+            return self._session(db, self._insert_account(db, account_id, email, name, salt, digest))
+
+    @staticmethod
+    def _insert_account(db, account_id, email, name, salt, digest):
+        cursor = db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?, 'light') ON CONFLICT(email) DO NOTHING",
+                            (account_id, email, name, salt, digest))
+        if not cursor.rowcount:
+            raise Conflict("Аккаунт с таким адресом уже существует")
+        db.execute("INSERT INTO study_folders VALUES (?, ?, NULL, ?, '', '', '', 1, ?)",
+                   (str(uuid4()), account_id, "Свободные чаты", now()))
+        return db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+
+    def demo(self):
+        account_id = str(uuid4())
+        with closing(self._connect()) as db, db:
+            account = self._insert_account(db, account_id, f"demo-{account_id}@example.invalid",
+                                           "Демонстрационный аккаунт", secrets.token_bytes(16), secrets.token_bytes(64))
+            self._seed_scenarios(db, account_id)
+            return self._session(db, account)
+
+    def create_test_account(self, name, email, password):
+        account_id, salt = str(uuid4()), secrets.token_bytes(16)
+        digest = _password(password, salt)
+        with closing(self._connect()) as db, db:
+            account = self._insert_account(db, account_id, self.email(email), clean(name, 48, 1), salt, digest)
+            self._seed_scenarios(db, account_id)
+            return _public(account)
+
+    def _seed_scenarios(self, db, account_id):
+        for scenario in SCENARIOS:
+            scenario_id = scenario["id"]
+            if scenario_id not in DEMO_SCENARIOS:
+                continue
+            catalog = DEMO_SCENARIOS[scenario_id]
+            folder_id = str(uuid4())
+            db.execute("INSERT INTO study_folders VALUES (?, ?, NULL, ?, ?, ?, '', 0, ?)",
+                       (folder_id, account_id, scenario["title"], scenario["topic"], catalog, now()))
+            topic = {"catalog_topic": catalog, "topic": scenario["topic"]}
+            task = scenario["task"]
+            session = Session(id=str(uuid4()), scenario_id=scenario_id, task=task, difficulty=1,
+                              learning_plan=make_plan(task), hint_count=0, task_display=scenario.get("task_display", ""))
+            self.store.insert_session(db, session, {"folder_id": folder_id, "title": scenario["title"],
+                                                    "study_topic": topic_key(topic)})
 
     def throttle(self, bucket, maximum):
         current = int(time.time())

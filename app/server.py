@@ -96,6 +96,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "logout":
             repository.logout(self._token())
             self._json(200, {"ok": True}, cookie=self._cookie(""))
+        elif path == "demo":
+            _require_fields(data, ())
+            repository.throttle(f"demo:{self.client_address[0]}", 20)
+            account, token = repository.demo()
+            if self._token():
+                repository.logout(self._token())
+            self._json(201, account, cookie=self._cookie(token))
         elif path == "settings":
             _require_fields(data, ("name", "theme"))
             self._json(200, repository.settings(repository.account(self._token())["id"], **data))

@@ -62,7 +62,7 @@ def now() -> str:
 
 @dataclass
 class Message:
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "action", "notice"]
     content: str
     created_at: str = field(default_factory=now)
 
@@ -91,6 +91,8 @@ class Session:
     exercise_number: int = 0
     choosing_subtopic: bool = False
     task_after: int = 0
+    task_display: str = ""
+    assessment_request: dict | None = None
 
     def public(self) -> dict:
         result = {
@@ -105,14 +107,16 @@ class Session:
             "messages": [asdict(message) for message in self.messages],
             "created_at": self.created_at,
         }
+        if self.task_display:
+            result["task_display"] = self.task_display
         if self.previous_exercises or self.choosing_subtopic:
             messages, tasks = [], []
             for exercise in self.previous_exercises:
                 if exercise["task"]:
-                    tasks.append({"index": len(messages) + exercise["task_after"], "task": exercise["task"]})
+                    tasks.append({"index": len(messages) + exercise["task_after"], "task": exercise.get("task_display") or exercise["task"]})
                 messages.extend(exercise["messages"])
             if self.task:
-                tasks.append({"index": len(messages) + self.task_after, "task": self.task})
+                tasks.append({"index": len(messages) + self.task_after, "task": self.task_display or self.task})
             result.update(messages=messages + result["messages"], tasks=tasks, subtopic=self.subtopic,
                           choosing_subtopic=self.choosing_subtopic)
         return result

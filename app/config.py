@@ -37,6 +37,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     secure_cookie: bool = False
+    allow_wildcard_bind: bool = False
 
     def __post_init__(self) -> None:
         for url in (self.base_url, self.auth_url):
@@ -45,8 +46,10 @@ class Settings:
                 raise ValueError("GigaChat URLs must use HTTPS without embedded credentials")
         if not 1 <= self.timeout <= 120:
             raise ValueError("GIGACHAT_TIMEOUT must be between 1 and 120 seconds")
-        if self.host not in {"127.0.0.1", "localhost"}:
-            raise ValueError("This prototype binds to localhost only")
+        if self.host not in {"127.0.0.1", "localhost"} and not (
+            self.host == "0.0.0.0" and self.allow_wildcard_bind
+        ):
+            raise ValueError("Wildcard binding requires TUTOR_ALLOW_WILDCARD_BIND=1")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -68,5 +71,6 @@ class Settings:
             host=os.getenv("TUTOR_HOST", "127.0.0.1"),
             port=int(os.getenv("TUTOR_PORT", "8000")),
             secure_cookie=os.getenv("TUTOR_SECURE_COOKIE", "0") == "1",
+            allow_wildcard_bind=os.getenv("TUTOR_ALLOW_WILDCARD_BIND", "0") == "1",
         )
 

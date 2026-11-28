@@ -1,0 +1,16 @@
+services:
+  shag:
+    build: .
+    env_file: .env
+    environment:
+      TUTOR_HOST: 0.0.0.0
+      TUTOR_ALLOW_WILDCARD_BIND: "1"
+      TUTOR_PORT: "8000"
+      TUTOR_DB: /app/data/tutor.sqlite3
+    ports:
+      - "127.0.0.1:${SHAG_HOST_PORT:-8000}:8000"
+    volumes:
+      - shag-data:/app/data
+
+volumes:
+  shag-data:

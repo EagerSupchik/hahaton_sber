@@ -111,8 +111,8 @@ def run_case(service, client, case, *, live, judge):
         checks["distinct_conditions"] = checks.get("distinct_conditions", True) and key not in distinguished
         distinguished.add(key)
         checks["public_separation"] = (
-            checks.get("public_separation", True) and bool(new["first_question"])
-            and new["task"] != new["first_question"] and not {"answer", "criteria"} & new.keys()
+            checks.get("public_separation", True) and new["first_question"] is None
+            and new["messages"] == [] and not {"answer", "criteria"} & new.keys()
         )
         out["dialogue"].append({"event": "exercise", "received": new})
         if new["topic"] in {"rational", "radical"}:
