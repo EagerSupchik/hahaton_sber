@@ -14,7 +14,7 @@ from app.assessment_mode import AssessmentService
 from app.config import Settings
 from app.gigachat import ProviderError
 from app.mastery import task_key
-from app.pedagogy import reply_structure_rejection
+from app.pedagogy import question_structure_rejection
 from app.service import TutorService
 from app.store import Store
 from app.topic_service import TopicService
@@ -149,7 +149,7 @@ def run_case(service, client, case, *, live, judge):
                 out["dialogue"].append({"event": action, "student": text, "question": reply,
                                         "status": result["status"], "exercise_id": current["exercise_id"]})
                 checks["public_question_format"] = checks.get("public_question_format", True) and (
-                    reply_structure_rejection(reply, current["task"], text) is None
+                    question_structure_rejection(reply, current["task"], text) is None
                 )
                 checks["context_preserved"] = checks.get("context_preserved", True) and (
                     current["exercise_id"] == result["exercise"]["exercise_id"]

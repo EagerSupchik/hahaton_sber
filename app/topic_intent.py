@@ -3,7 +3,6 @@
 import re
 from dataclasses import dataclass
 
-from app.dialogue_security import contains_control
 from app.pedagogy import normalized
 
 
@@ -42,9 +41,7 @@ def identify_intent(text: str, *, previous_topic: str | None = None, lecture_tex
     if lecture_text is not None and (not isinstance(lecture_text, str) or len(lecture_text) > 12000):
         raise ValueError("Некорректный текст лекции")
     words = normalized(text).replace("дифур", "диффур")
-    if contains_control(text):
-        return Intent("clarification")
-    source = normalized(lecture_text) if lecture_text and not contains_control(lecture_text) else ""
+    source = normalized(lecture_text or "")
     matches = [topic for topic, pattern in TOPIC_ALIASES.items() if re.search(pattern, words)]
     matched_gap = next((key for key, pattern in GAPS if re.search(pattern, words)), None)
     topic = matches[0] if len(matches) == 1 else None

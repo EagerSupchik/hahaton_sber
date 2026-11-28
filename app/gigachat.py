@@ -22,13 +22,6 @@ class ProviderFormatError(ProviderError):
     pass
 
 
-def _unique_object(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate JSON fields")
-    return result
-
-
 class NoRedirect(HTTPRedirectHandler):
     # Never forward authorization headers to an unexpected redirect destination.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -131,7 +124,7 @@ class GigaChatClient:
             content = choice["message"]["content"].strip()
             if content.startswith("```json") and content.endswith("```"):
                 content = content[7:-3].strip()
-            data = json.loads(content, object_pairs_hook=_unique_object)
+            data = json.loads(content)
             if not isinstance(data, dict):
                 raise ValueError("Expected JSON object")
             return data

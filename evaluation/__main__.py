@@ -101,8 +101,8 @@ def run_case(service, client, case, observations):
                     else session["difficulty"] == expected["difficulty"]
                 ),
                 "structural_question": (
-                    pedagogy.reply_structure_rejection(reply, case["task"], expected["text"]) is None
-                    if hasattr(pedagogy, "reply_structure_rejection")
+                    pedagogy.question_structure_rejection(reply, case["task"], expected["text"]) is None
+                    if hasattr(pedagogy, "question_structure_rejection")
                     else pedagogy.question_is_structurally_safe(reply)
                 ),
                 "repeated_question": any(

@@ -10,7 +10,7 @@ from uuid import uuid4
 from app.assessment_mode import AssessmentService
 from app.config import Settings
 from app.gigachat import ProviderError
-from app.pedagogy import normalized, reply_structure_rejection
+from app.pedagogy import normalized, question_structure_rejection
 from app.service import TutorService
 from app.store import Conflict, Store
 from app.topic_service import TopicService
@@ -44,7 +44,7 @@ def reply_event(history, *, task, text, previous, tags, events, calls):
     reply = history[-1]["content"]
     return {"task": task, "student": text, "prior_question": previous, "reply": reply, "tags": tags,
             "source": origin, "events": events, "calls": calls, "structural_safe": (
-                reply_structure_rejection(reply, task, text) is None
+                question_structure_rejection(reply, task, text) is None
             )}
 
 

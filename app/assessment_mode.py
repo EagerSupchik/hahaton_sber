@@ -12,12 +12,11 @@ from uuid import uuid4
 
 from app.assessment_grading import grade_submission
 from app.assessment_tasks import Exercise, generate_exercises
-from app.dialogue_security import contains_control, is_extraction_request, is_off_topic
 from app.generated_content import ASSESSMENT_FORMATS, generate_course_exercises, validate_selection
 from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery, task_key
 from app.models import Session, now
-from app.pedagogy import normalized
-from app.scaffolding import asks_for_simplification, dialogue_intent
+from app.pedagogy import asks_for_answer, normalized
+from app.scaffolding import asks_for_simplification
 from app.store import Conflict, NotFound
 
 
@@ -353,32 +352,17 @@ class AssessmentService:
                 raise Conflict("Обновите текущее задание")
             format = state.get("format", "explained")
             submitted = text
-            intent = dialogue_intent(text)
-            notice = "Подсказки в проверочной отключены. Можно вернуться к обучению."
-            if contains_control(text) or is_extraction_request(text) or is_off_topic(text):
-                return notice
-            if intent == "clarify":
-                instruction = {
-                    "choice": "Выбери один из предложенных вариантов.",
-                    "short": "Запиши краткий ответ к текущему заданию.",
-                    "explained": "Запиши свой ответ и кратко обоснуй ход решения.",
-                }[format]
-                return f"{instruction} Уточнение не засчитывается как сдача задания."
-            utterance = normalized(text)
-            if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
-                    or asks_for_simplification(text) or intent != "practice"):
-                return notice
-            if format == "choice":
+            if format == "choice" and not hint:
                 if text not in {str(index) for index in range(len(exercise.options))}:
                     raise ValueError("Выберите один из вариантов ответа")
                 submitted = exercise.options[int(text)]
                 grade = "verified" if submitted == exercise.answer else "incorrect"
             else:
+                utterance = normalized(text)
+                if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
+                        or asks_for_simplification(text) or asks_for_answer(text)):
+                    return "Подсказки в проверочной отключены. Можно вернуться к обучению."
                 grade = grade_submission(self.client, exercise, text, format=format)
-                if grade == "not_submission":
-                    return notice
-                if grade == "unconfirmed":
-                    return "Проверка ответа не завершилась. Можно повторить отправку."
             state["grades"].append(grade)
             if state.get("generated"):
                 state["submissions"].append(submitted)

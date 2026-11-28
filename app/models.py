@@ -86,6 +86,7 @@ class Session:
     hint_count: int | None = None
     scaffold_origin: str = ""
     scaffold_depth: int = 0
+    # Accept sessions saved by AI-09. Only its evidence exclusions affect the restored tutor.
     stuck_count: int = 0
     prerequisite_index: int | None = None
     non_evidence_turns: list[int] = field(default_factory=list)
