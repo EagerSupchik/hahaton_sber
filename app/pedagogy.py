@@ -67,6 +67,8 @@ def question_structure_rejection(text: object, task: str = "", student: str = ""
         return "markup_or_code"
     if re.search(r"[.!;]", re.sub(r"(?<=\d)[.](?=\d)", "", candidate)):
         return "multiple_clauses"
+    if re.search(r",\s*(?:и|а)\s+(?:как|что|куда|когда|почему|чему|каки[ейх])\b", candidate):
+        return "multiple_clauses"
     if ":" in candidate:
         head, _, suffix = candidate.partition(":")
         fragment = suffix.rstrip("?").strip()
@@ -123,7 +125,10 @@ def is_generic_question(question: str) -> bool:
 
 def question_focus_key(question: str) -> str:
     """Group common rephrasings of the same direct-substitution calculation."""
-    text = normalized(question)
+    text = normalized(question).rstrip("? ")
+    if text.startswith("какое значение переменной") and re.search(r"подстав|подстанов", text):
+        target = re.search(r"числител|знаменател|корн", text)
+        return "substitution-input:" + (target[0] if target else "")
     if re.search(r"подстав|подстанов", text) and re.match(
         r"чему (?:равен|равна|равно)|какое значение|что получ|какие значения", text
     ):
@@ -168,11 +173,15 @@ FALLBACK_QUESTIONS = {
     ),
 }
 
+LIMIT_TASK = re.compile(r"\bпредел\w*|\blim(?=\s|_|\(|$)")
+
 
 def safe_fallback(task: str, previous_questions: list[str], student: str = "", *, hint: bool = False) -> str:
     """Choose a fresh, static question about the structure, without echoing user data."""
     task = normalized(task)
-    if re.search(r"√|sqrt|корень|подкоренн", task):
+    if not LIMIT_TASK.search(task):
+        kind = "other"
+    elif re.search(r"√|sqrt|корень|подкоренн", task):
         kind = "radical"
     elif re.search(r"\b(?:sin|cos|tg|tan|ctg|cot)\s*\(|синус|косинус|тангенс", task):
         kind = "trigonometric"
@@ -181,7 +190,7 @@ def safe_fallback(task: str, previous_questions: list[str], student: str = "", *
     elif "/" in task or "знаменател" in task or "дроб" in task:
         kind = "fraction"
     else:
-        kind = "limit" if "предел" in task else "other"
+        kind = "limit"
     options = FALLBACK_QUESTIONS[kind]
     if hint and kind == "radical" and previous_questions and "числител" in normalized(previous_questions[-1]):
         options = ("Что в числителе находится под знаком корня?",) + options

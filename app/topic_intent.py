@@ -13,8 +13,9 @@ TOPIC_ALIASES = {
     "differential_equations": r"\b(?:дифф(?:еренциальн\w*)?\s*уравн\w*|диффур\w*|оду)\b",
 }
 GAPS = (
-    ("remarkable", r"втор\w+ замечательн|e\s*\^|основани\w* и показател"),
-    ("trigonometric", r"перв\w+ замечательн|тригонометр|аргумент\w* синус|нормиров"),
+    ("remarkable", r"\bвтор\w+ замечательн|e\s*\^|основани\w* и показател"),
+    ("trigonometric", r"\bперв\w+ замечательн|тригонометр|аргумент\w* синус|нормиров"),
+    ("trigonometric", r"замечательн\w* предел\w*"),
     ("radical", r"сопряж|рационализ|подкоренн|предел\w* с корн|иррациональн"),
     ("rational", r"неопредел|0\s*/\s*0|сокращ|разложен|рациональн|знаменател"),
 )
@@ -56,7 +57,9 @@ def identify_intent(text: str, *, previous_topic: str | None = None, lecture_tex
         return Intent("lecture", topic, gap, needs_attachment=not bool(source))
     if MATH.search(words) and (COMMAND.search(words) or words.startswith(("lim", "предел ", "∫"))):
         return Intent("solve_task", topic, matched_gap, text.strip())
-    if COMMAND.search(words) and "задач" in words:
+    if "задач" in words and (
+        COMMAND.search(words) or re.search(r"решать\s+(?:конкретн\w+\s+)?(?:математическ\w+\s+)?задач", words)
+    ):
         return Intent("solve_task", topic)
     if re.search(r"повтор|освеж|вспомн", words):
         if not topic and re.search(r"предыдущ|прошл|эту тем", words):

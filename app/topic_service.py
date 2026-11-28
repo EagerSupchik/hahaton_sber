@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.mastery import task_key
+from app.pedagogy import normalized
 from app.pedagogy import safe_fallback
 from app.store import Conflict, NotFound
 from app.topic_catalog import TOPICS, catalog
@@ -168,6 +169,9 @@ class TopicService:
                 if preferred:
                     items.remove(preferred)
                     items.insert(0, preferred)
+                if preferred == "trigonometric" and "замечательн" in normalized(opening_text) and "remarkable" in items:
+                    items.remove("remarkable")
+                    items.insert(1, "remarkable")
                 state = {
                     "id": str(uuid4()), "version": 0, "status": "diagnosis", "topic_id": topic.id,
                     "intent": intent.kind, "preferred": preferred, "subtopics": items, "level": 1,
@@ -251,7 +255,7 @@ class TopicService:
         except NotFound:
             try:
                 self.tutor.create(task=exercise["task"], _session_id=exercise["exercise_id"],
-                                  _difficulty=exercise["difficulty"])
+                                  difficulty=exercise["difficulty"])
             except sqlite3.IntegrityError:
                 pass
             saved = self.tutor.store.get(exercise["exercise_id"])

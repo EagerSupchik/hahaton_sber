@@ -39,6 +39,8 @@ class Session:
     created_at: str = field(default_factory=now)
     learning_plan: dict | None = None
     hint_count: int | None = None
+    scaffold_origin: str = ""
+    scaffold_depth: int = 0
 
     def public(self) -> dict:
         return {

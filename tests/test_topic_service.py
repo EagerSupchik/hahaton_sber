@@ -91,6 +91,16 @@ class TopicServiceTests(unittest.TestCase):
         self.assertEqual(needs_task["status"], "needs_task")
         self.assertEqual(needs_task["question"].count("?"), 1)
 
+    def test_review_remarkable_limits_starts_both_relevant_subtopics(self):
+        state = self.topic.start("alice", opening_text="Хочу повторить замечательные пределы.",
+                                 request_id="open-remarkable")
+        self.assertEqual(state["intent"], "review")
+        self.assertEqual([entry["id"] for entry in state["plan"][:2]], ["trigonometric", "remarkable"])
+        self.assertEqual(identify_intent("Хочу повторить второй замечательный предел").subtopic_id, "remarkable")
+        task = self.topic.start("alice", opening_text="Хочу научиться решать конкретную задачу.",
+                                request_id="open-concrete")
+        self.assertEqual(task["status"], "needs_task")
+
     def test_diagnostics_initial_level_and_focus(self):
         _, needs_basics = self.issue()
         _, deeper = self.issue("Путаю сопряжённое в пределах", knows=True)

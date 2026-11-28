@@ -2,7 +2,7 @@
 
 import re
 
-from app.pedagogy import normalized
+from app.pedagogy import LIMIT_TASK, normalized
 
 
 PLAN_CATALOG = {
@@ -42,7 +42,7 @@ PLAN_CATALOG = {
 def make_plan(task: str) -> dict:
     text = normalized(task)
     topic = "unclassified"
-    if "предел" in text:
+    if LIMIT_TASK.search(text):
         if re.search(r"\)\s*\^|показател\w* степени", text):
             topic = "remarkable"
         elif re.search(r"\b(?:sin|cos|tg|tan|ctg|cot)\s*\(|синус|косинус|тангенс", text):
