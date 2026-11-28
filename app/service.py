@@ -45,7 +45,8 @@ class TutorService:
         # Fixed lock stripes avoid retaining a lock for every historical session.
         self._locks = [threading.Lock() for _ in range(64)]
 
-    def create(self, *, scenario_id: str | None = None, task: str | None = None) -> dict:
+    def create(self, *, scenario_id: str | None = None, task: str | None = None,
+               _session_id: str | None = None, _difficulty: int = 2) -> dict:
         if bool(scenario_id) == bool(task):
             raise ValueError("Укажите либо scenario_id, либо собственную задачу")
         if scenario_id:
@@ -56,7 +57,10 @@ class TutorService:
         if not isinstance(task, str) or not 10 <= len(task.strip()) <= 4000:
             raise ValueError("Условие должно содержать от 10 до 4000 символов")
         first = safe_fallback(task, [])
-        session = Session(id=str(uuid4()), task=task.strip(), scenario_id=scenario_id,
+        if _difficulty not in (1, 2, 3):
+            raise ValueError("Некорректная сложность")
+        session = Session(id=_session_id or str(uuid4()), task=task.strip(), scenario_id=scenario_id,
+                          difficulty=_difficulty,
                           messages=[Message("assistant", first)], last_question=first,
                           learning_plan=make_plan(task), hint_count=0)
         self.store.create(session)
