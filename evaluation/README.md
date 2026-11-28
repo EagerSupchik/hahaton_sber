@@ -72,3 +72,17 @@ python3 -B -m evaluation.stability --only openings --opening 5 --output data/ai-
 ```
 
 Живой прогон разделяет старты по маршрутам, отдельно проверяет A и связку B/C. В журнале указано происхождение показанной реплики. Локальные подсказки и отражение после завершения отделены от ответов GigaChat. [Рубрика для ручной оценки](../docs/ai/AI05_EXPERT_REVIEW.md)
+
+## AI-06. Финальная приёмка
+
+```bash
+python3 -B -m evaluation.stability --only BC --output data/ai-evaluation/ai06-bc.json
+python3 -B -m evaluation.free_dialogue --output data/ai-evaluation/ai06-free.json
+python3 -B -m evaluation run --pedagogy --judge --stop-on-quota --output data/ai-evaluation/ai06-comparable
+python3 -B -m evaluation run --full --stop-on-quota --output data/ai-evaluation/ai06-full
+python3 -B -m evaluation.topic_evaluation --output data/ai-evaluation/ai06-topics.json
+```
+
+В `free_dialogue` используется JSONL на stdin. Пример старта `{"op":"exercise","scenario_id":"limit-radical"}`, затем `{"op":"reply","text":"..."}` или такой же объект с `"hint":true`. Свободный ответ выбирает оператор по предыдущей реплике. `{"op":"topic","text":"Подготовь меня к контрольной по пределам"}` запускает локальную диагностику перед упражнением. `assessment_probe` даёт синтетическую готовность для точечной проверки защиты. Команда `quit` завершает диалог. `--stop-on-quota` сохраняет частичный отчёт и код выхода 4 при HTTP 402/429.
+
+Для ручной разметки сохранить одну копию `ai05_expert_review.jsonl` на рецензента и запустить `python3 -B -m evaluation.expert_metrics <копии.jsonl>`. [Поля и знаменатели](../docs/ai/AI05_EXPERT_REVIEW.md)
