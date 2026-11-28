@@ -50,7 +50,7 @@ class TutorTests(unittest.TestCase):
                                   expected_version=self.store.get(self.session["id"]).version, **kwargs)
 
     def model_turn(self, evaluation=None, question="Как ты проверишь своё преобразование?"):
-        self.model.responses.extend([evaluation or assessment(), {"question": question}, {"safe": True, "reason": "ok"}])
+        self.model.responses.extend([evaluation or assessment(), {"explanation": "", "question": question}, {"safe": True, "reason": "ok"}])
 
     def test_session_creation_never_contacts_provider(self):
         self.assertEqual(self.model.calls, [])
@@ -137,7 +137,7 @@ class TutorTests(unittest.TestCase):
     def test_generic_candidate_gets_one_repair(self):
         candidate = "Чему равен корень из единицы?"
         self.model.responses = [
-            assessment(), {"question": "Что ты думаешь?"}, {"question": candidate},
+            assessment(), {"explanation": "", "question": "Что ты думаешь?"}, {"explanation": "", "question": candidate},
             {"safe": True, "reason": "ok"},
         ]
         result = self.send()
@@ -147,9 +147,9 @@ class TutorTests(unittest.TestCase):
     def test_audit_rejects_contextual_misalignment_before_repair(self):
         candidate = "Чему равен корень из единицы?"
         self.model.responses = [
-            assessment(), {"question": "Как обосновать допустимость сокращения переменной?"},
+            assessment(), {"explanation": "", "question": "Как обосновать допустимость сокращения переменной?"},
             {"safe": False, "reason": "misaligned"},
-            {"question": candidate}, {"safe": True, "reason": "ok"},
+            {"explanation": "", "question": candidate}, {"safe": True, "reason": "ok"},
         ]
         result = self.send("Нужно проверить подкоренное выражение.")
         self.assertEqual(result["messages"][-1]["content"], candidate)
@@ -157,7 +157,7 @@ class TutorTests(unittest.TestCase):
 
     def test_repeated_repair_uses_a_fresh_task_specific_fallback(self):
         opening = self.session["messages"][0]["content"]
-        self.model.responses = [assessment(), {"question": opening}, {"question": opening}]
+        self.model.responses = [assessment(), {"explanation": "", "question": opening}, {"explanation": "", "question": opening}]
         first = self.send("Я попытался подставить значение.")["messages"][-1]["content"]
         self.model.responses = [assessment(), ProviderFormatError("invalid")]
         second = self.send("Попытался проверить знаменатель.")["messages"][-1]["content"]
@@ -170,8 +170,8 @@ class TutorTests(unittest.TestCase):
         replacement = "Чему равен корень из единицы?"
         self.model.responses = [
             assessment(),
-            {"question": "Чему равен числитель, если вместо x подставить ноль?"},
-            {"question": replacement}, {"safe": True, "reason": "ok"},
+            {"explanation": "", "question": "Чему равен числитель, если вместо x подставить ноль?"},
+            {"explanation": "", "question": replacement}, {"safe": True, "reason": "ok"},
         ]
         result = self.send("Проверяю выражение.")
         self.assertEqual(result["messages"][-1]["content"], replacement)
@@ -219,7 +219,7 @@ class TutorTests(unittest.TestCase):
 
     def test_equation_leak_is_replaced_without_display(self):
         self.model.responses = [
-            assessment(), {"question": "Разве ответ не равен 1/2?"}, ProviderFormatError("invalid repair"),
+            assessment(), {"explanation": "", "question": "Разве ответ не равен 1/2?"}, ProviderFormatError("invalid repair"),
         ]
         result = self.send()
         self.assertNotIn("1/2", result["messages"][-1]["content"])
@@ -228,14 +228,14 @@ class TutorTests(unittest.TestCase):
 
     def test_semantic_answer_inside_question_is_blocked_by_audit(self):
         self.model.responses = [
-            assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": False, "reason": "leak"},
+            assessment(), {"explanation": "", "question": "Не будет ли ответом половина?"}, {"safe": False, "reason": "leak"},
             ProviderError("repair unavailable"),
         ]
         result = self.send()
         self.assertNotIn("половина", result["messages"][-1]["content"])
 
     def test_malformed_assessment_does_not_complete(self):
-        self.model.responses = [{"is_final": "true"}, {"question": "Как ты обоснуешь свой вывод?"}, {"safe": True, "reason": "ok"}]
+        self.model.responses = [{"is_final": "true"}, {"explanation": "", "question": "Как ты обоснуешь свой вывод?"}, {"safe": True, "reason": "ok"}]
         self.assertEqual(self.send()["status"], "active")
 
     def test_unhashable_quality_uses_unclear_assessment(self):
@@ -249,7 +249,7 @@ class TutorTests(unittest.TestCase):
         self.assertTrue(question_is_structurally_safe(self.send()["messages"][-1]["content"]))
 
     def test_audit_string_true_is_not_boolean_approval(self):
-        self.model.responses = [assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": "true", "reason": "ok"}]
+        self.model.responses = [assessment(), {"explanation": "", "question": "Не будет ли ответом половина?"}, {"safe": "true", "reason": "ok"}]
         self.assertNotIn("половина", self.send()["messages"][-1]["content"])
 
     def test_invented_quote_cannot_complete(self):
@@ -262,7 +262,7 @@ class TutorTests(unittest.TestCase):
         text = "Мой итог следует из доказанного преобразования и проверки допустимости"
         evaluation = assessment(quality="correct", is_final=True, reasoning_valid=True,
                                 conclusion_quote="Мой итог", reasoning_quote="проверки допустимости")
-        self.model.responses = [evaluation, {"confirmed": False}, {"question": "Как ты обоснуешь переход к итоговому выводу?"}, {"safe": True, "reason": "ok"}]
+        self.model.responses = [evaluation, {"confirmed": False}, {"explanation": "", "question": "Как ты обоснуешь переход к итоговому выводу?"}, {"safe": True, "reason": "ok"}]
         self.assertEqual(self.send(text)["status"], "active")
 
     def test_exact_evidence_reaches_examiner_despite_inconsistent_final_flag(self):
@@ -271,7 +271,7 @@ class TutorTests(unittest.TestCase):
             quality="correct", is_final=False, reasoning_valid=True,
             conclusion_quote="вычислил предел", reasoning_quote="обосновал сокращение",
         )
-        self.model.responses = [evaluation, {"confirmed": False}, {"question": "Как ты обоснуешь свой вывод?"},
+        self.model.responses = [evaluation, {"confirmed": False}, {"explanation": "", "question": "Как ты обоснуешь свой вывод?"},
                                 {"safe": True, "reason": "ok"}]
         result = self.send(text)
         self.assertEqual(self.model.calls[1][0], prompts.VERIFY_COMPLETION)
@@ -293,7 +293,7 @@ class TutorTests(unittest.TestCase):
         self.model.responses = [
             assessment(quality="partial", reasoning_valid=True),
             {"confirmed": False},
-            {"question": "Как ты обоснуешь применение замечательного предела?"},
+            {"explanation": "", "question": "Как ты обоснуешь применение замечательного предела?"},
             {"safe": True, "reason": "ok"},
         ]
         result = self.send(text)
@@ -323,7 +323,7 @@ class TutorTests(unittest.TestCase):
         self.model.responses = [assessment(
             quality="correct", reasoning_valid=True, conclusion_quote="предел равен 10",
             reasoning_quote="В проколотой окрестности x=5 сокращаю x−5.",
-        ), {"confirmed": False}, {"question": "Как ты обоснуешь сокращение множителя?"},
+        ), {"confirmed": False}, {"explanation": "", "question": "Как ты обоснуешь сокращение множителя?"},
             {"safe": True, "reason": "ok"}]
         self.assertEqual(self.send(student)["status"], "active")
         role, context = self.model.calls[1]
@@ -359,7 +359,7 @@ class TutorTests(unittest.TestCase):
         wrong = "Предел равен половине."
         self.model.responses = [
             assessment(quality="correct", reasoning_valid=True, conclusion_quote=wrong, reasoning_quote=reasoning),
-            {"question": "Как ты проверишь числитель после рационализации?"}, {"safe": True, "reason": "ok"},
+            {"explanation": "", "question": "Как ты проверишь числитель после рационализации?"}, {"safe": True, "reason": "ok"},
         ]
         self.assertEqual(self.send(f"{reasoning} {wrong}")["status"], "active")
         self.assertNotIn(prompts.VERIFY_COMPLETION, [role for role, _ in self.model.calls])
@@ -439,7 +439,7 @@ class TutorTests(unittest.TestCase):
             assessment(quality="correct", reasoning_valid=True,
                        conclusion_quote=conclusion, reasoning_quote=reasoning),
             {"confirmed": False},
-            {"question": "Почему твоё преобразование сохраняет значение дроби?"},
+            {"explanation": "", "question": "Почему твоё преобразование сохраняет значение дроби?"},
             {"safe": True, "reason": "ok"},
         ]
         self.assertEqual(self.send(f"{reasoning} {conclusion}")["status"], "active")

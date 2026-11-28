@@ -16,7 +16,7 @@ def response(data):
     return io.BytesIO(json.dumps(data).encode())
 
 
-def completion(content='{"question":"Как проверить свой шаг?"}'):
+def completion(content='{"explanation": "", "question":"Как проверить свой шаг?"}'):
     return response({"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
 
@@ -49,7 +49,7 @@ class GigaChatTests(unittest.TestCase):
         format_ = json.loads(request.data)["response_format"]
         self.assertTrue(format_["strict"])
         self.assertEqual(format_["type"], "json_schema")
-        self.assertEqual(format_["schema"]["required"], ["question"])
+        self.assertEqual(format_["schema"]["required"], ["explanation", "question"])
         self.assertFalse(format_["schema"]["additionalProperties"])
 
     def test_legacy_model_is_migrated_only_for_official_endpoint(self):

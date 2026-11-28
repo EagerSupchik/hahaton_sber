@@ -16,7 +16,7 @@ from app.generated_content import generate_course_exercises, validate_selection
 from app.mastery import ExerciseEvidence, MasteryPolicy, assess_mastery, task_key
 from app.models import Session, now
 from app.pedagogy import asks_for_answer, normalized
-from app.scaffolding import asks_for_simplification
+from app.scaffolding import asks_for_simplification, dialogue_intent
 from app.store import Conflict, NotFound
 
 
@@ -331,8 +331,13 @@ class AssessmentService:
             if exercise.exercise_id != exercise_id:
                 raise Conflict("Обновите текущее задание")
             utterance = normalized(text)
+            intent = dialogue_intent(text)
+            asks_solution = asks_for_answer(text)
+            if intent == "clarify" and not asks_solution:
+                return ("Запиши свой ответ и кратко обоснуй ход решения. "
+                        "Уточнение не засчитывается как сдача задания.")
             if (hint or HELP.search(utterance) or START_HELP.fullmatch(utterance)
-                    or asks_for_simplification(text) or asks_for_answer(text)):
+                    or asks_for_simplification(text) or asks_solution or intent != "practice"):
                 return "Подсказки в проверочной отключены. Можно вернуться к обучению."
             state["grades"].append(grade_submission(self.client, exercise, text))
             if state.get("generated"):

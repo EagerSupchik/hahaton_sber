@@ -13,11 +13,11 @@ from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.models import Assessment, Message, Session
 from app.pedagogy import (
-    asks_for_answer, is_generic_question, prepare_question, question_focus_key,
-    question_structure_rejection, safe_fallback,
+    asks_for_answer, explanation_structure_rejection, is_generic_question, prepare_question,
+    question_focus_key, question_structure_rejection, reply_parts, safe_fallback,
 )
 from app.scenarios import SCENARIOS
-from app.scaffolding import asks_for_simplification, simpler_question
+from app.scaffolding import asks_for_simplification, dialogue_intent, goal_explanation, simpler_question
 from app.store import Conflict, Store
 
 
@@ -30,13 +30,18 @@ REPAIR_INSTRUCTIONS = {
     "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
     "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
     "misaligned": "Привяжи вопрос к смыслу последней реплики и текущей сложности.",
-    "question_shape": "Верни ровно один вопрос, который заканчивается знаком вопроса.",
+    "question_shape": "Если нужен вопрос, верни один вопрос, который заканчивается знаком вопроса.",
     "notation_not_in_source": "Назови объект словами или процитируй обозначение из условия или шага студента.",
     "number_not_in_source": "Убери новые числа. Спроси об объекте из условия.",
-    "multiple_clauses": "Верни один вопрос без самостоятельного утверждения.",
+    "multiple_clauses": "В поле question оставь один вопрос. Пояснение помести отдельно.",
+    "explanation_shape": "В explanation оставь до трёх коротких повествовательных предложений.",
+    "explanation_notation": "Поясни цель словами, без чисел, формул и вычислений.",
+    "explanation_step": "Поясни смысл вопроса, не называя вычисленный результат, область определения или следующий метод.",
+    "explanation_required": "Кратко ответь на просьбу о пояснении или обратной связи перед вопросом.",
     "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
     "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
 }
+EXPLANATION_INTENTS = {"clarify", "purpose", "feedback"}
 
 
 class TutorService:
@@ -79,32 +84,47 @@ class TutorService:
         stage = "guide"
         try:
             generated = self.client.complete_json(prompts.GUIDE, context)
-            raw = generated.get("question") if set(generated) == {"question"} else None
-            question = prepare_question(raw)
+            if set(generated) not in ({"question"}, {"explanation", "question"}) or any(
+                type(value) is not str for value in generated.values()
+            ):
+                raise ProviderFormatError("Некорректные поля ответа тьютора")
+            intent = context["dialogue_intent"]
+            explanation = generated.get("explanation", "").strip(" ")
+            raw = generated["question"].strip(" ")
+            question = prepare_question(raw) if raw else ""
             if question != raw:
                 self._record("structure", "normalized", "punctuation")
-            rejection = question_structure_rejection(question, context["task"], context["student"])
+            if intent == "practice" and explanation and (reason := explanation_structure_rejection(explanation)):
+                # The question is still checked and audited as the whole delivered reply.
+                self._record("structure", "discarded_explanation", reason)
+                explanation = ""
+            rejection = self._structure_rejection(explanation, question, context)
             if rejection:
                 self._record("structure", "rejected", rejection)
                 return None, rejection
-            if is_generic_question(question):
+            if question and is_generic_question(question):
                 self._record("pedagogy", "rejected", "generic")
                 return None, "generic"
-            focus = question_focus_key(question)
-            if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
+            focus = question_focus_key(question) if question else None
+            explaining_current = intent in {"clarify", "purpose"} and focus == question_focus_key(context["last_question"])
+            if focus and not explaining_current and any(
+                focus == question_focus_key(previous) for previous in context["recent_questions"]
+            ):
                 self._record("pedagogy", "rejected", "repeat")
                 return None, "repeat"
 
+            reply = " ".join(part for part in (explanation, question) if part)
             stage = "audit"
             audit = self.client.complete_json(prompts.AUDIT, {
                 "task": context["task"], "student_history": context["history"],
-                "student": context["student"], "candidate_question": question,
+                "student": context["student"], "candidate_reply": reply,
+                "dialogue_intent": intent,
                 "last_question": context["last_question"], "hint": context["hint"],
             })
             if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
                 if audit["safe"] is True and audit["reason"] == "ok":
                     self._record("audit", "accepted", "ok")
-                    return question, "ok"
+                    return reply, "ok"
                 if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
                     self._record("audit", "rejected", audit["reason"])
                     return None, audit["reason"]
@@ -112,6 +132,18 @@ class TutorService:
             pass
         self._record(stage, "invalid", "invalid_format")
         return None, "invalid_format"
+
+    @staticmethod
+    def _structure_rejection(explanation: str, question: str, context: dict) -> str | None:
+        intent = context["dialogue_intent"]
+        if explanation:
+            if rejection := explanation_structure_rejection(explanation):
+                return rejection
+        elif intent in EXPLANATION_INTENTS or intent == "check_attempt":
+            return "explanation_required"
+        if question or intent != "clarify":
+            return question_structure_rejection(question, context["task"], context["student"])
+        return None
 
     def _question(self, context: dict) -> str:
         question, reason = self._candidate(context)
@@ -127,6 +159,13 @@ class TutorService:
             self._record("reply", "generated")
             return question
         self._record("reply", "fallback", reason)
+        if context["dialogue_intent"] == "clarify":
+            return goal_explanation(context["last_question"])
+        if context["dialogue_intent"] == "purpose":
+            return f'{goal_explanation(context["last_question"], purpose=True)} {context["last_question"]}'
+        if context["dialogue_intent"] in {"feedback", "check_attempt"}:
+            return ("Для проверки важно связать твой вывод с тем, что ты сделал. "
+                    f'{context["last_question"]}')
         return safe_fallback(context["task"], context["recent_questions"], context["student"], hint=context["hint"])
 
     def reply(self, session_id: str, *, text: str, request_id: str, expected_version: int, hint: bool = False,
@@ -150,20 +189,24 @@ class TutorService:
             if session.turn_count >= 100:
                 raise Conflict("Достигнут лимит занятия; начните новую сессию")
             recent = session.messages[-24:]
-            recent_questions = [message.content for message in recent if message.role == "assistant"]
+            recent_questions = [question for message in recent if message.role == "assistant"
+                                if (question := reply_parts(message.content)[1])]
+            intent = dialogue_intent(text)
+            wants_explanation = intent in EXPLANATION_INTENTS
             if session.learning_plan is None:
                 session.learning_plan = make_plan(session.task)
             context = {"task": session.task, "student": text, "last_question": session.last_question,
                        "history": [asdict(message) for message in recent], "recent_questions": recent_questions,
                        "learning_plan": session.learning_plan,
                        "mistakes": session.mistakes[-12:], "completed_steps": session.completed_steps[-16:],
-                       "difficulty": session.difficulty, "hint": hint}
+                       "difficulty": session.difficulty, "hint": hint and not wants_explanation,
+                       "dialogue_intent": intent}
             if study_context:
                 context["study_context"] = study_context
             if asks_for_answer(text):
                 self._record("reply", "direct_redirect")
                 question = safe_fallback(session.task, recent_questions)
-            elif hint or asks_for_simplification(text):
+            elif not wants_explanation and (hint or intent == "simplify" or asks_for_simplification(text)):
                 if session.hint_count is not None:
                     session.hint_count += 1
                 session.difficulty = max(1, session.difficulty - 1)
@@ -172,7 +215,13 @@ class TutorService:
                 question, session.scaffold_depth, goal = simpler_question(
                     session.scaffold_origin, session.scaffold_depth, recent_questions,
                 )
+                if intent == "simplify":
+                    question = f"{goal_explanation(session.scaffold_origin)} {question}"
                 self._record("reply", "scaffold", goal)
+            elif wants_explanation:
+                if session.hint_count is not None:
+                    session.hint_count += 1
+                question = self._question(context)
             else:
                 try:
                     assessment = Assessment.parse(self.client.complete_json(prompts.ASSESS, context))
@@ -221,7 +270,7 @@ class TutorService:
                     context.update(assessment=asdict(assessment), difficulty=session.difficulty)
                     question = self._question(context)
             session.messages.extend([Message("user", text), Message("assistant", question)])
-            session.last_question = question
+            session.last_question = reply_parts(question)[1] or session.last_question
             session.turn_count += 1
             session.version += 1
             response = session.public()
