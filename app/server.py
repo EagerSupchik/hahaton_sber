@@ -280,7 +280,7 @@ def make_server(settings: Settings, service: TutorService | None = None) -> Thre
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings.from_env()
     with make_server(settings) as server:
         print(f"Шаг: http://{settings.host}:{settings.port}")

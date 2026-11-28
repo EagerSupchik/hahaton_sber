@@ -261,9 +261,15 @@ class TutorTests(unittest.TestCase):
         self.model_question(opening)
         self.send("С чего начать?", hint=True)
         saved = self.store.get(self.session["id"]).public()
-        self.model.responses = [assessment(), {"question": opening}, {"question": opening}]
-        with self.assertRaises(ProviderFormatError):
-            self.send("Я попытался подставить значение.")
+        self.model.responses = [assessment()] + [{"question": opening}] * 3
+        draft = "Я попытался подставить значение."
+        with self.assertLogs("app.service", level="WARNING") as captured:
+            with self.assertRaisesRegex(ProviderFormatError, r"повторила.*Код для логов: [a-f0-9]{10}") as failure:
+                self.send(draft)
+        self.assertIn(str(failure.exception).split()[-1].rstrip("."), captured.output[-1])
+        self.assertEqual(captured.output[-1].count("pedagogy:repeat"), 3)
+        self.assertNotIn(draft, captured.output[-1])
+        self.assertNotIn(opening, captured.output[-1])
         self.assertEqual(self.store.get(self.session["id"]).public(), saved)
 
     def test_repair_rejects_rephrased_substitution_question(self):
@@ -328,11 +334,12 @@ class TutorTests(unittest.TestCase):
     def test_equation_leak_is_blocked_when_repair_is_invalid(self):
         self.model.responses = [
             assessment(), {"question": "Разве ответ не равен 1/2?"}, ProviderFormatError("invalid repair"),
+            {"question": "Некорректная реплика."},
         ]
         with self.assertRaises(ProviderFormatError):
             self.send()
         self.assertEqual(self.store.get(self.session["id"]).messages, [])
-        self.assertEqual(len(self.model.calls), 3)
+        self.assertEqual(len(self.model.calls), 4)
         self.assertNotIn(prompts.AUDIT, [call[0] for call in self.model.calls])
 
     def test_semantic_answer_inside_question_is_blocked_by_audit(self):
@@ -360,6 +367,20 @@ class TutorTests(unittest.TestCase):
         self.model_question(candidate)
         self.assertEqual(self.send()["messages"][-1]["content"], candidate)
         self.assertEqual(self.model.calls[2][1]["repair_reason"], "invalid_format")
+
+    def test_third_attempt_recovers_from_two_different_rejections(self):
+        self.model.responses = [
+            {"question": "Какое сопряжённое выражение ты возьмёшь?"},
+            {"question": "Что ты думаешь?"},
+        ]
+        candidate = "Что записано в знаменателе дроби?"
+        self.model_question(candidate)
+        with self.assertLogs("app.service", level="INFO") as captured:
+            result = self.send("С чего начать?", hint=True)
+        self.assertEqual(result["messages"][-1]["content"], candidate)
+        self.assertEqual([role for role, _ in self.model.calls], [prompts.GUIDE] * 3 + [prompts.AUDIT])
+        self.assertIn("structure:prescribed_method", captured.output[-1])
+        self.assertIn("pedagogy:generic", captured.output[-1])
 
     def test_audit_string_true_is_not_boolean_approval(self):
         self.model.responses = [assessment(), {"question": "Не будет ли ответом половина?"}, {"safe": "true", "reason": "ok"}]

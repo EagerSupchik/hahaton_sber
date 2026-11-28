@@ -30,3 +30,14 @@ test('renders newer and saved problems as fractions without changing arithmetic'
   }
   assert.equal(problemFormulaSource('1/x+1'), '1/x+1');
 });
+
+test('renders the limit operator for saved tasks and avoids duplicating an explicit one', () => {
+  const instruction = 'Вычисли предел функции при x → 0 без использования правила Лопиталя.';
+  const fraction = String.raw`\frac{\sqrt{1+x}-1}{x}`;
+  const explicit = String.raw`\lim_{x\to 0}` + fraction;
+  const restored = problemFormulaSource(fraction, instruction);
+  assert.match(restored, /^\\lim_\{x\\to 0\}/u);
+  assert.equal(problemFormulaSource(explicit, instruction), explicit);
+  assert.match(katex.renderToString(restored, { output: 'mathml', displayMode: true }), /<munder>.*<mi>lim<\/mi>/u);
+  assert.equal(problemFormulaSource(fraction, 'Найди значение функции при x → 0.'), fraction);
+});

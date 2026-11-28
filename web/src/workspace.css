@@ -94,7 +94,8 @@ button:disabled { cursor: default; opacity: .54; }
 .ws-dialog-actions { justify-content: flex-end; }
 .ws-dialog-actions > [role=status] { margin-right: auto; color: var(--green-text); font-size: .875rem; }
 .ws-error { display: flex; align-items: center; gap: 8px; background: var(--danger-bg); color: var(--danger); padding: 9px 11px; border-radius: 12px; font-size: .9rem; overflow-wrap: anywhere; }
-.ws-error .ws-button { margin-left: auto; min-height: 35px; }
+.ws-error > span { flex: 1; min-width: 0; }
+.ws-error .ws-button { flex: 0 0 auto; margin-left: auto; min-height: 35px; white-space: nowrap; }
 .ws-muted { color: var(--muted); font-size: .9rem; line-height: 1.45; }
 .ws-empty { display: grid; place-items: center; gap: 12px; text-align: center; margin-top: 15px; padding: 28px 15px; border: 1px dashed var(--line); border-radius: 21px; color: var(--muted); }
 .ws-empty h2 { color: var(--ink); font-size: 1.22rem; font-weight: 700; }

@@ -482,7 +482,7 @@ class HandlerTests(unittest.TestCase):
             found[view["session"]["scenario_id"]] = view["session"]
         self.assertIn("прямоугольного треугольника", found["pythagoras-proof"]["task"])
         self.assertIn("без использования правила Лопиталя", found["limit-radical"]["task_display"])
-        self.assertEqual(found["limit-radical"]["task_display"].splitlines()[-1], r"\frac{\sqrt{1+x}-1}{x}")
+        self.assertEqual(found["limit-radical"]["task_display"].splitlines()[-1], r"\lim_{x\to 0}\frac{\sqrt{1+x}-1}{x}")
 
     def test_workspace_routes_other_topics_and_opens_requested_assessment(self):
         model = GenerationModel()

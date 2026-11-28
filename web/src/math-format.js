@@ -37,7 +37,19 @@ export function plainMathText(value) {
   return text.replace(/\\([a-z]+)\b/gu, (source, word) => Object.hasOwn(oldSymbols, word) ? oldSymbols[word] : source);
 }
 
-export function problemFormulaSource(value) {
+export function problemFormulaSource(value, instruction = '') {
+  const latex = expressionSource(value);
+  if (!/(?<!\p{L})предел\p{L}*/iu.test(instruction) || /(?:\\lim|^lim)(?![a-z])/iu.test(latex)) {
+    return latex;
+  }
+  const approach = plainMathText(instruction).match(/(?<!\p{L})(?:при|когда)\s+([a-zα-ω])\s*(?:→|->)\s*([+−-]?(?:\d+(?:[.,]\d+)?|∞))(?!\d|[.,]\d)/iu);
+  if (!approach) return latex;
+  const [, variable, point] = approach;
+  const target = point.replace('−', '-').replace('∞', '\\infty');
+  return '\\lim_{' + variable + '\\to ' + target + '}\\,' + latex;
+}
+
+function expressionSource(value) {
   const source = stripMath(value);
   if (/\\[a-z]/iu.test(source)) return source;
   const symbols = {

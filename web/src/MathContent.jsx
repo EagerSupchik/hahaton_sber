@@ -1,9 +1,9 @@
 import katex from 'katex';
 import { plainMathText, problemFormulaSource, splitProblem, stripMath } from './math-format.js';
 
-function ProblemFormula({ formula }) {
+function ProblemFormula({ formula, instruction }) {
   try {
-    const markup = katex.renderToString(problemFormulaSource(formula), {
+    const markup = katex.renderToString(problemFormulaSource(formula, instruction), {
       output: 'mathml', displayMode: true, trust: false, throwOnError: true,
       strict: 'ignore', maxExpand: 100, maxSize: 10,
     });
@@ -17,6 +17,6 @@ export function Problem({ task }) {
   const { instruction, formula } = splitProblem(task);
   return <section className="ws-problem" aria-label="Постановка задачи">
     <p><strong>Постановка задачи.</strong> {plainMathText(instruction)}</p>
-    {formula && <ProblemFormula formula={formula} />}
+    {formula && <ProblemFormula formula={formula} instruction={instruction} />}
   </section>;
 }

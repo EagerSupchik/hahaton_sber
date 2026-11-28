@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import threading
 from dataclasses import asdict
 from typing import Callable, Protocol
@@ -9,7 +10,7 @@ from uuid import uuid4
 
 from app import prompts
 from app.assessment_grading import radical_result_mismatch
-from app.gigachat import ProviderFormatError
+from app.gigachat import ProviderError, ProviderFormatError
 from app.learning_plan import make_plan
 from app.mastery import ExerciseEvidence
 from app.models import Assessment, Message, Session
@@ -27,6 +28,12 @@ class ModelClient(Protocol):
 
 
 AUDIT_REJECTIONS = {"leak", "generic", "repeat", "misaligned", "math_error", "format_or_policy"}
+LOGGER = logging.getLogger(__name__)
+NEUTRAL_REPAIR = (
+    "Выбери другое маленькое наблюдение об исходной задаче. "
+    "Назови один объект из условия словами и спроси о его роли или о том, что ученик может проверить. "
+    "Не предлагай метод, операцию, число или формулу. Не повторяй вопросы из recent_questions."
+)
 REPAIR_INSTRUCTIONS = {
     "generic": "Назови один конкретный объект или шаг из текущего рассуждения.",
     "repeat": "Выбери другую предпосылку, которую ещё не проверяли.",
@@ -39,6 +46,8 @@ REPAIR_INSTRUCTIONS = {
     "prescribed_method": "Спроси об одном наблюдении, не называя способ или формулу, которых ученик ещё не предложил.",
     "prescribed_step": "Убери готовое действие. Задай вопрос о детали, которую ученик может проверить сам.",
     "forbidden_method": "Выбери вопрос, не упоминающий запрещённый метод.",
+    "format_or_policy": "Оставь один короткий вопрос простыми словами и без готового действия.",
+    "invalid_format": "Верни только JSON-объект с одним строковым полем question.",
     "leak": "Задай вопрос о более ранней предпосылке без подсказки ответа или преобразования.",
     "math_error": "Перепроверь математическую предпосылку и задай вопрос без готового утверждения.",
 }
@@ -84,7 +93,7 @@ class TutorService:
         if self._observe is not None:
             self._observe({"stage": stage, "outcome": outcome, "reason": reason})
 
-    def _candidate(self, context: dict) -> tuple[str | None, str]:
+    def _candidate(self, context: dict) -> tuple[str | None, str, str]:
         stage = "guide"
         try:
             generated = self.client.complete_json(prompts.GUIDE, context)
@@ -98,14 +107,14 @@ class TutorService:
                                                      focused_hint=context["hint_level"] == "focused")
             if rejection:
                 self._record("structure", "rejected", rejection)
-                return None, rejection
+                return None, "structure", rejection
             if is_generic_question(question):
                 self._record("pedagogy", "rejected", "generic")
-                return None, "generic"
+                return None, "pedagogy", "generic"
             focus = question_focus_key(question)
             if any(focus == question_focus_key(previous) for previous in context["recent_questions"]):
                 self._record("pedagogy", "rejected", "repeat")
-                return None, "repeat"
+                return None, "pedagogy", "repeat"
 
             stage = "audit"
             audit = self.client.complete_json(prompts.AUDIT, {
@@ -120,30 +129,52 @@ class TutorService:
             if set(audit) == {"safe", "reason"} and isinstance(audit["reason"], str):
                 if audit["safe"] is True and audit["reason"] == "ok":
                     self._record("audit", "accepted", "ok")
-                    return question, "ok"
+                    return question, "audit", "ok"
                 if audit["safe"] is False and audit["reason"] in AUDIT_REJECTIONS:
                     self._record("audit", "rejected", audit["reason"])
-                    return None, audit["reason"]
+                    return None, "audit", audit["reason"]
         except ProviderFormatError:
             pass
         self._record(stage, "invalid", "invalid_format")
-        return None, "invalid_format"
+        return None, stage, "invalid_format"
 
     def _question(self, context: dict) -> str:
         depth = context.get("scaffold_depth", 0) if context.get("turn_kind") == "scaffold" else 0
         level = "focused" if depth >= 3 else "narrow" if depth else "observe"
         context = {**context, "hint_level": level}
-        question, reason = self._candidate(context)
-        if question is None:
+        attempts = []
+        candidate_context = context
+        for attempt in range(3):
+            try:
+                question, stage, reason = self._candidate(candidate_context)
+            except ProviderError:
+                LOGGER.warning("tutor_question provider_error attempt=%d previous=%s", attempt + 1, attempts)
+                raise
+            if question is not None:
+                self._record("reply", "generated")
+                if attempts:
+                    LOGGER.info("tutor_question recovered attempt=%d previous=%s", attempt + 1, attempts)
+                return question
+            attempts.append(f"{stage}:{reason}")
+            if attempt == 2:
+                break
             self._record("repair", "attempted", reason)
-            instruction = REPAIR_INSTRUCTIONS.get(reason, "Задай один короткий вопрос о проверяемой детали условия или рассуждения.")
-            repair_context = {**context, "repair_reason": reason, "repair_instruction": instruction}
-            question, reason = self._candidate(repair_context)
-        if question is not None:
-            self._record("reply", "generated")
-            return question
+            instruction = REPAIR_INSTRUCTIONS.get(reason, NEUTRAL_REPAIR) if attempt == 0 else NEUTRAL_REPAIR
+            candidate_context = {**context, "repair_reason": reason, "repair_instruction": instruction}
+            if attempt == 1 and context["hint_level"] == "focused":
+                candidate_context["hint_level"] = "narrow"
         self._record("reply", "unavailable", reason)
-        raise ProviderFormatError("Модель не смогла подготовить проверенный вопрос. Попробуй отправить сообщение ещё раз.")
+        reference = uuid4().hex[:10]
+        LOGGER.warning("tutor_question rejected ref=%s level=%s attempts=%s", reference, level, attempts)
+        if reason == "repeat":
+            explanation = "Модель повторила уже заданный вопрос."
+        elif stage == "audit" and reason == "invalid_format":
+            explanation = "Модель не подтвердила проверку вопроса в ожидаемом формате."
+        elif reason in {"markup_or_code", "invalid_format", "type_or_length", "question_shape"}:
+            explanation = "Модель вернула вопрос в неожиданном формате."
+        else:
+            explanation = "Вопрос модели не прошёл проверку."
+        raise ProviderFormatError(f"{explanation} Попробуй повторить отправку. Код для логов: {reference}.")
 
     @staticmethod
     def _context(session, text, hint, study_context):
